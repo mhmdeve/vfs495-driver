@@ -3,8 +3,10 @@
  *
  * The sensor needs its setup commands and firmware patches replayed from a command data file
  * (see driver/tools/make-commands.py), then a Validity SSLv3 session keyed with the RSA key
- * from its flash. Finger detection: arm with a fresh image key, poll the finger state, collect
- * the encrypted swipe stream, abort. The stream is decoded and stitched in a worker thread.
+ * from its flash. Finger detection: arm with a fresh image key, wait for the encrypted swipe
+ * stream, collect it, abort. The stream is decoded while it arrives; once the finger has left,
+ * the lines so far are stitched in a worker thread while the sensor streams on (see
+ * VFS495_OFF_MIN_TAIL), and the image is reported before the stream ends.
  * Protocol details are in the project README; the blocking equivalent is vfs495-proto.c.
  */
 #define FP_COMPONENT "vfs495"
@@ -94,6 +96,18 @@ struct _FpiDeviceVfs495
   guint           after_abort;
   gint64          last_data;
   GError         *read_error;
+
+  /* early finish: decode while the swipe streams in, and process once the finger has left */
+  gboolean        early_enabled;   /* off with VFS495_EARLY_FINISH=0 */
+  Vfs495StreamDecoder *decoder;    /* NULL when off, after the snapshot, or after an error */
+  Vfs495FingerOff off;
+  gboolean        off_seen;        /* the finger has left: process now */
+  gboolean        early_started;   /* processing started before the stream ended */
+  gboolean        early_pending;   /* that processing has not finished */
+  gboolean        early_delivered; /* its image or retry went to libfprint */
+  guint           early_gen;       /* bumped when a loop ends before its early result */
+  gint64          off_time;        /* when processing started early */
+  gboolean        process_waiting; /* the capture machine waits for that processing */
 };
 
 G_DEFINE_TYPE (FpiDeviceVfs495, fpi_device_vfs495, FP_TYPE_IMAGE_DEVICE)
@@ -498,6 +512,7 @@ typedef struct
 } ReadSlot;
 
 static void reader_submit (FpiDeviceVfs495 *self);
+static void early_feed (FpiDeviceVfs495 *self, const guint8 *buf, gsize len);
 
 static void
 read_cb (FpiUsbTransfer *transfer, FpDevice *dev, gpointer user_data, GError *error)
@@ -535,6 +550,7 @@ read_cb (FpiUsbTransfer *transfer, FpDevice *dev, gpointer user_data, GError *er
             self->first_data = g_get_monotonic_time ();
           g_byte_array_append (self->stream, head->buf, head->len);
           self->last_data = g_get_monotonic_time ();
+          early_feed (self, head->buf, head->len);
         }
       if (head->len >= 0 && !g_cancellable_is_cancelled (self->read_cancel))
         reader_submit (self);
@@ -571,15 +587,45 @@ reader_start (FpiDeviceVfs495 *self)
   self->read_cancel = g_cancellable_new ();
   self->stream = g_byte_array_new ();
   self->last_data = g_get_monotonic_time ();
+  g_clear_pointer (&self->decoder, vfs495_stream_decoder_free);
+  vfs495_finger_off_init (&self->off);
+  self->off_seen = FALSE;
+  if (self->early_enabled)
+    self->decoder = vfs495_stream_decoder_new (self->image_key, self->image_iv, self->cmds->descramble);
   for (int i = 0; i < VFS495_READ_QUEUE; i++)
     reader_submit (self);
+}
+
+/* decode new stream bytes and watch for the finger leaving (vfs495_finger_off_push) */
+static void
+early_feed (FpiDeviceVfs495 *self, const guint8 *buf, gsize len)
+{
+  g_autoptr(GError) error = NULL;
+  const guint8 *lines;
+  int added, n;
+
+  if (!self->decoder || self->off_seen)
+    return;
+  added = vfs495_stream_decoder_push (self->decoder, buf, len, &error);
+  if (added < 0)
+    {
+      note_warn (self, "decoding while streaming: %s; processing after the stream ends", error->message);
+      g_clear_pointer (&self->decoder, vfs495_stream_decoder_free);
+      return;
+    }
+  lines = vfs495_stream_decoder_lines (self->decoder, &n);
+  for (int i = n - added; i < n && !self->off_seen; i++)
+    self->off_seen = vfs495_finger_off_push (&self->off, lines + (gsize) i * VFS495_LINE_WIDTH);
 }
 
 /* ---- image processing (worker thread) ------------------------------------------------------ */
 
 typedef struct
 {
-  GByteArray     *stream;
+  GByteArray     *stream;   /* encrypted, or with plain set already decrypted */
+  gboolean        plain;
+  gboolean        early;
+  guint           gen;      /* early_gen at the start */
   guint8          key[32];
   guint8          iv[16];
   guint16         descramble[VFS495_LINE_WIDTH];
@@ -599,6 +645,7 @@ process_input_free (gpointer p)
 {
   ProcessInput *in = p;
 
+  explicit_bzero (in->stream->data, in->stream->len);
   g_byte_array_unref (in->stream);
   vfs495_diag_unref (in->diag);
   explicit_bzero (in, sizeof *in);
@@ -630,7 +677,15 @@ process_thread (GTask *task, gpointer source, gpointer task_data, GCancellable *
   gsize plain_len = 0;
   int n = 0;
 
-  plain = vfs495_decrypt_stream (in->stream->data, in->stream->len, in->key, in->iv, &plain_len, &error);
+  if (in->plain)
+    {
+      plain = g_memdup2 (in->stream->data, in->stream->len);
+      plain_len = in->stream->len;
+    }
+  else
+    {
+      plain = vfs495_decrypt_stream (in->stream->data, in->stream->len, in->key, in->iv, &plain_len, &error);
+    }
   if (!plain)
     {
       fp_warn ("swipe stream: %s", error->message);
@@ -695,6 +750,53 @@ process_done (GObject *source, GAsyncResult *result, gpointer user_data)
   FpImageDevice *dev = FP_IMAGE_DEVICE (source);
   FpiSsm *ssm = user_data;
   ProcessResult *res = g_task_propagate_pointer (G_TASK (result), NULL);
+  ProcessInput *in = g_task_get_task_data (G_TASK (result));
+
+  if (in->early)
+    {
+      /* the swipe was processed while the sensor streamed on; ssm is not used, as the capture
+       * machine may have ended (early_gen moved on) or be still collecting */
+      if (in->gen != self->early_gen)
+        {
+          fp_dbg ("capture ended while processing early; dropping the swipe");
+          process_result_free (res);
+          return;
+        }
+      self->early_pending = FALSE;
+      if (self->deactivating)
+        {
+          fp_dbg ("deactivated while processing early; dropping the swipe");
+        }
+      else
+        {
+          if (!res->pixels)
+            {
+              fpi_image_device_retry_scan (dev, res->retry);
+            }
+          else
+            {
+              FpImage *img = fp_image_new (VFS495_MAIN_WIDTH, res->rows);
+
+              memcpy (img->data, res->pixels, (gsize) VFS495_MAIN_WIDTH * res->rows);
+              fpi_image_device_image_captured (dev, img);
+            }
+          self->early_delivered = TRUE;
+          /* the finger has left: libfprint may now match, finish or ask for the next swipe, while
+           * the capture machine drains the rest of the stream */
+          if (self->finger_reported)
+            {
+              self->finger_reported = FALSE;
+              fpi_image_device_report_finger_status (dev, FALSE);
+            }
+        }
+      process_result_free (res);
+      if (self->process_waiting)
+        {
+          self->process_waiting = FALSE;
+          fpi_ssm_mark_completed (self->capture_ssm);
+        }
+      return;
+    }
 
   if (self->deactivating)
     {
@@ -731,6 +833,57 @@ action_name (FpDevice *dev)
     default:
       return "other";
     }
+}
+
+/* hand the swipe to the worker thread: the whole stream, or (early) the lines decoded up to the
+ * moment the finger had left long enough (vfs495_finger_off_push) */
+static void
+start_processing (FpiDeviceVfs495 *self, FpiSsm *ssm, gboolean early)
+{
+  FpDevice *dev = FP_DEVICE (self);
+  g_autoptr(GTask) task = g_task_new (dev, NULL, process_done, ssm);
+  ProcessInput *in = g_new0 (ProcessInput, 1);
+  Vfs495DiagSwipe *record = &in->record;
+
+  in->diag = vfs495_diag_ref (self->diag);
+  in->early = early;
+  record->action = action_name (dev);
+  record->setup_ms = self->setup_ms;
+  record->port_reset = self->port_reset && self->setup_ms > 0;
+  record->recovering = self->recovering;
+  record->wait_ms = self->first_data ? (self->first_data - self->arm_time) / 1000.0 : 0;
+  record->swipe_ms = self->first_data ? (self->last_data - self->first_data) / 1000.0 : 0;
+  self->setup_ms = 0;
+  if (early)
+    {
+      gsize len;
+      const guint8 *plain = vfs495_stream_decoder_plain (self->decoder, &len);
+
+      in->plain = TRUE;
+      in->stream = g_byte_array_sized_new (len);
+      g_byte_array_append (in->stream, plain, len);
+      record->stream_bytes = self->stream->len;
+      record->early = TRUE;
+      record->off_line = self->off.off_at;
+      g_clear_pointer (&self->decoder, vfs495_stream_decoder_free);
+      self->early_started = TRUE;
+      self->early_pending = TRUE;
+      self->off_time = g_get_monotonic_time ();
+      in->gen = self->early_gen;
+    }
+  else
+    {
+      record->stream_bytes = self->stream_len;
+      record->after_abort = self->after_abort;
+      record->abort_status = self->reply && self->reply->len > 1 ?
+                             (guint16) (self->reply->data[1] << 8 | self->reply->data[0]) : 0;
+      in->stream = g_steal_pointer (&self->stream);
+    }
+  memcpy (in->key, self->image_key, 32);
+  memcpy (in->iv, self->image_iv, 16);
+  memcpy (in->descramble, self->cmds->descramble, sizeof in->descramble);
+  g_task_set_task_data (task, in, process_input_free);
+  g_task_run_in_thread (task, process_thread);
 }
 
 /* ---- capture loop ---------------------------------------------------------------------------
@@ -823,6 +976,10 @@ capture_handler (FpiSsm *ssm, FpDevice *dev)
       break;
 
     case CAP_READ_START:
+      self->early_started = FALSE;
+      self->early_pending = FALSE;
+      self->early_delivered = FALSE;
+      self->process_waiting = FALSE;
       self->captured = TRUE;
       self->arm_time = now;
       self->first_data = 0;
@@ -865,6 +1022,13 @@ capture_handler (FpiSsm *ssm, FpDevice *dev)
       break;
 
     case CAP_COLLECT:
+      /* The finger has left but the sensor streams on: process what is there now, and keep
+       * draining the stream (no command may be sent while it streams). */
+      if (self->off_seen && self->decoder && !self->early_started && !self->read_error && !self->deactivating)
+        {
+          note (self, "finger left at line %d: processing while the sensor streams on", self->off.off_at);
+          start_processing (self, ssm, TRUE);
+        }
       /* A short read is not the end of a swipe: the sensor flushes a short packet whenever it
        * pauses. The swipe has ended when the endpoint stays quiet (see VFS495_SWIPE_QUIET_MS). */
       if (self->read_error ||
@@ -907,34 +1071,21 @@ capture_handler (FpiSsm *ssm, FpDevice *dev)
         }
       self->after_abort = self->stream->len - self->stream_len;
       g_byte_array_set_size (self->stream, self->stream_len);
-      if (!self->finger_reported || self->deactivating)
+      if (self->early_started)
+        {
+          note (self, "stream ended %.0f ms after processing started", (self->last_data - self->off_time) / 1000.0);
+          if (self->early_pending)
+            self->process_waiting = TRUE;   /* process_done completes the machine */
+          else
+            fpi_ssm_mark_completed (ssm);
+        }
+      else if (!self->finger_reported || self->deactivating)
         {
           fpi_ssm_mark_completed (ssm);
         }
       else
         {
-          g_autoptr(GTask) task = g_task_new (dev, NULL, process_done, ssm);
-          ProcessInput *in = g_new0 (ProcessInput, 1);
-          Vfs495DiagSwipe *record = &in->record;
-
-          in->diag = vfs495_diag_ref (self->diag);
-          record->action = action_name (dev);
-          record->setup_ms = self->setup_ms;
-          record->port_reset = self->port_reset && self->setup_ms > 0;
-          record->recovering = self->recovering;
-          record->wait_ms = self->first_data ? (self->first_data - self->arm_time) / 1000.0 : 0;
-          record->swipe_ms = self->first_data ? (self->last_data - self->first_data) / 1000.0 : 0;
-          record->stream_bytes = self->stream_len;
-          record->after_abort = self->after_abort;
-          record->abort_status = self->reply && self->reply->len > 1 ?
-                                 (guint16) (self->reply->data[1] << 8 | self->reply->data[0]) : 0;
-          self->setup_ms = 0;
-          in->stream = g_steal_pointer (&self->stream);
-          memcpy (in->key, self->image_key, 32);
-          memcpy (in->iv, self->image_iv, 16);
-          memcpy (in->descramble, self->cmds->descramble, sizeof in->descramble);
-          g_task_set_task_data (task, in, process_input_free);
-          g_task_run_in_thread (task, process_thread);
+          start_processing (self, ssm, FALSE);
         }
       break;
     }
@@ -946,19 +1097,35 @@ capture_done (FpiSsm *ssm, FpDevice *dev, GError *error)
   FpiDeviceVfs495 *self = FPI_DEVICE_VFS495 (dev);
   FpImageDevice *img_dev = FP_IMAGE_DEVICE (dev);
   gboolean reported = self->finger_reported;
+  gboolean delivered = self->early_delivered;
 
   self->loop_running = FALSE;
   self->capture_ssm = NULL;
   self->finger_reported = FALSE;
+  self->early_delivered = FALSE;
+  self->process_waiting = FALSE;
+  if (self->early_pending)
+    {
+      /* its result would arrive after the loop: drop it */
+      self->early_gen++;
+      self->early_pending = FALSE;
+    }
   g_clear_object (&self->read_cancel);
   g_clear_pointer (&self->stream, g_byte_array_unref);
+  g_clear_pointer (&self->decoder, vfs495_stream_decoder_free);
 
   if (error)
     {
       /* the sensor's state is unknown: the next capture starts with a port reset and setup */
       self->session_open = FALSE;
       self->force_reset = TRUE;
-      if (!self->deactivating && !self->suspending)
+      if (delivered)
+        {
+          /* the swipe already went to libfprint; only the sensor needs setting up again */
+          note_warn (self, "capture failed after the swipe was processed: %s", error->message);
+          self->recovering = FALSE;
+        }
+      else if (!self->deactivating && !self->suspending)
         {
           if (!reported && !self->recovering)
             {
@@ -983,7 +1150,7 @@ capture_done (FpiSsm *ssm, FpDevice *dev, GError *error)
         }
       g_error_free (error);
     }
-  else if (reported)
+  else if (reported || delivered)
     {
       self->recovering = FALSE;
     }
@@ -1003,7 +1170,9 @@ capture_done (FpiSsm *ssm, FpDevice *dev, GError *error)
       fpi_image_device_deactivate_complete (img_dev, NULL);
       return;
     }
-  if (self->rearm && !self->suspending)
+  /* re-arm after a timeout, or when libfprint asked for the next finger (after an early
+   * finish, while the stream was still draining) */
+  if ((self->rearm || self->awaiting) && !self->suspending && !self->loop_running)
     {
       self->rearm = FALSE;
       start_capture (self);
@@ -1144,6 +1313,7 @@ dev_open (FpImageDevice *dev)
       return;
     }
   self->open_retried = FALSE;
+  self->early_enabled = g_strcmp0 (g_getenv ("VFS495_EARLY_FINISH"), "0") != 0;
   fpi_ssm_start (setup_ssm (self), open_done);
 }
 
@@ -1241,6 +1411,7 @@ fpi_device_vfs495_finalize (GObject *object)
   g_clear_pointer (&self->reply, g_byte_array_unref);
   g_clear_pointer (&self->data, g_byte_array_unref);
   g_clear_pointer (&self->stream, g_byte_array_unref);
+  g_clear_pointer (&self->decoder, vfs495_stream_decoder_free);
   g_clear_object (&self->read_cancel);
   g_clear_error (&self->read_error);
   G_OBJECT_CLASS (fpi_device_vfs495_parent_class)->finalize (object);

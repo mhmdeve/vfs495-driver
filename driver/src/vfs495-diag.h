@@ -55,6 +55,8 @@ typedef struct
   guint16             abort_status;
   gboolean            port_reset;    /* the setup reset the USB port */
   gboolean            recovering;    /* the capture followed an error */
+  gboolean            early;         /* processed when the finger left, before the stream ended */
+  int                 off_line;      /* where the finger left (early only) */
 } Vfs495DiagSwipe;
 
 /* thread-safe; plain and image may be NULL */

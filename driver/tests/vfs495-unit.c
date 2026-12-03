@@ -285,6 +285,215 @@ test_stream_wrong_key (void)
   g_assert_cmpuint (info.frames, ==, 0);
 }
 
+/* the same stream pushed in uneven pieces decodes exactly as in one go, junk and drops included */
+static void
+test_stream_incremental (void)
+{
+  g_autoptr(SimFinger) f = sim_finger_new (5, 600);
+  SimSwipe s = sim_swipe_default ();
+  g_autofree guint8 *lines = NULL;
+  g_autofree guint8 *whole = NULL;
+  g_autoptr(GByteArray) plain = NULL;
+  g_autoptr(GByteArray) stream = NULL;
+  g_autoptr(Vfs495StreamDecoder) d = NULL;
+  const int drop[] = { 3, 4, 500 };
+  const guint8 junk[3] = { 0x01, 0x00, 0xfe };
+  guint16 table[VFS495_LINE_WIDTH];
+  const guint8 *got, *got_plain;
+  gsize off = 0, plain_len, whole_plain_len;
+  g_autofree guint8 *whole_plain = NULL;
+  int n, m, k, total = 0;
+  guint32 step = 1;
+
+  s.travel = 200;
+  s.tail_lines = 50;
+  lines = sim_swipe_lines (f, &s, &n);
+  sim_descramble_table (table);
+  plain = sim_frames (lines, n, table, drop, G_N_ELEMENTS (drop));
+  g_byte_array_prepend (plain, junk, sizeof junk);
+  g_byte_array_set_size (plain, plain->len - plain->len % 16);
+  stream = sim_encrypt (plain, image_key, image_iv);
+  whole = vfs495_decode_stream (stream->data, stream->len, image_key, image_iv, table, &m, NULL, NULL);
+  whole_plain = vfs495_decrypt_stream (stream->data, stream->len, image_key, image_iv, &whole_plain_len, NULL);
+
+  d = vfs495_stream_decoder_new (image_key, image_iv, table);
+  g_assert_nonnull (d);
+  while (off < stream->len)
+    {
+      /* piece sizes 1 .. 1500, not multiples of the block or frame size */
+      gsize len = MIN (stream->len - off, 1 + (step = step * 1103515245 + 12345) % 1500);
+      int added = vfs495_stream_decoder_push (d, stream->data + off, len, NULL);
+
+      g_assert_cmpint (added, >=, 0);
+      total += added;
+      off += len;
+    }
+  got = vfs495_stream_decoder_lines (d, &k);
+  got_plain = vfs495_stream_decoder_plain (d, &plain_len);
+  g_assert_cmpint (k, ==, m);
+  g_assert_cmpint (total, ==, m);
+  g_assert_cmpint (m, ==, n - (int) G_N_ELEMENTS (drop));
+  g_assert_cmpmem (got, (gsize) k * VFS495_LINE_WIDTH, whole, (gsize) m * VFS495_LINE_WIDTH);
+  g_assert_cmpmem (got_plain, plain_len, whole_plain, whole_plain_len);
+}
+
+typedef struct
+{
+  int      lines;   /* in the stream */
+  int      stop;    /* lines fed when the finger was reported off, or -1 */
+  int      off_at;
+  Swiped   full;    /* stitched from the whole stream */
+  Swiped   early;   /* stitched from the lines up to stop */
+} OffResult;
+
+static OffResult
+finger_off (guint32 seed, const SimSwipe *s)
+{
+  g_autoptr(SimFinger) f = sim_finger_new (seed, 600);
+  g_autofree guint8 *lines = NULL;
+  Vfs495FingerOff off;
+  OffResult r = { 0 };
+  int n;
+
+  lines = sim_swipe_lines (f, s, &n);
+  r.lines = n;
+  r.stop = -1;
+  vfs495_finger_off_init (&off);
+  for (int i = 0; i < n; i++)
+    if (vfs495_finger_off_push (&off, lines + (gsize) i * VFS495_LINE_WIDTH))
+      {
+        r.stop = i + 1;
+        break;
+      }
+  r.off_at = off.off_at;
+  for (int pass = 0; pass < 2; pass++)
+    {
+      Swiped *w = pass ? &r.early : &r.full;
+      int m = pass && r.stop > 0 ? r.stop : n;
+      g_autoptr(GError) error = NULL;
+
+      w->image = vfs495_assemble (lines, m, &w->info, &error);
+      w->verdict = vfs495_swipe_verdict (w->image, &w->info);
+      if (w->image)
+        w->match = sim_match (f, w->image, w->info.rows);
+    }
+  g_test_message ("seed %u: %d lines, off at %d, stop at %d; full %s rows %d corr %.2f; early %s rows %d "
+                  "corr %.2f", seed, n, r.off_at, r.stop, vfs495_swipe_verdict_name (r.full.verdict),
+                  r.full.info.rows, r.full.match.correlation, vfs495_swipe_verdict_name (r.early.verdict),
+                  r.early.info.rows, r.early.match.correlation);
+  return r;
+}
+
+static void
+off_result_clear (OffResult *r)
+{
+  g_free (r->full.image);
+  g_free (r->early.image);
+}
+
+/* every kind of swipe: reported when the finger has really left, and the early lines judge
+ * and stitch like the whole stream */
+static void
+test_finger_off_swipes (void)
+{
+  struct
+  {
+    const char *name;
+    double      speed_start, speed_end, travel, start, noise;
+    int         rest, right, dead, tail;
+  } cases[] = {
+    { "normal", 0.3, 0.3, 560, 20, 4, 0, VFS495_MAIN_WIDTH, -1, 1200 },
+    { "long tail", 0.3, 0.3, 560, 20, 4, 0, VFS495_MAIN_WIDTH, -1, 3000 },
+    { "speed change", 0.2, 0.6, 560, 20, 4, 0, VFS495_MAIN_WIDTH, -1, 1200 },
+    { "slow", 0.15, 0.15, 560, 20, 4, 0, VFS495_MAIN_WIDTH, -1, 1200 },
+    { "noisy", 0.3, 0.3, 560, 20, 10, 0, VFS495_MAIN_WIDTH, -1, 1200 },
+    { "dead column", 0.3, 0.3, 560, 20, 4, 0, VFS495_MAIN_WIDTH, 50, 1200 },
+    { "too fast", 1.5, 1.5, 560, 20, 4, 0, VFS495_MAIN_WIDTH, -1, 1200 },
+    { "off centre", 0.3, 0.3, 560, 20, 4, 0, 90, -1, 1200 },
+    { "resting", 0.3, 0.3, 0.5, 300, 4, 800, VFS495_MAIN_WIDTH, -1, 1200 },
+  };
+
+  for (gsize i = 0; i < G_N_ELEMENTS (cases); i++)
+    for (guint32 seed = 1; seed <= 3; seed++)
+      {
+        SimSwipe s = sim_swipe_default ();
+        int finger_lines;
+        OffResult r;
+
+        g_test_message ("%s", cases[i].name);
+        s.seed = seed;
+        s.speed_start = cases[i].speed_start;
+        s.speed_end = cases[i].speed_end;
+        s.travel = cases[i].travel;
+        s.start_row = cases[i].start;
+        s.noise = cases[i].noise;
+        s.rest_lines = cases[i].rest;
+        s.right = cases[i].right;
+        s.dead_column = cases[i].dead;
+        s.tail_lines = cases[i].tail;
+        r = finger_off (seed, &s);
+        finger_lines = r.lines - s.tail_lines;
+
+        /* reported, after the finger had left (within the smoothing), well before the end */
+        g_assert_cmpint (r.stop, >, 0);
+        g_assert_cmpint (r.off_at, >=, finger_lines - 5);
+        g_assert_cmpint (r.off_at, <=, finger_lines + 2 * VFS495_OFF_SMOOTH);
+        g_assert_cmpint (r.stop, <=, r.off_at + VFS495_OFF_MAX_TAIL);
+        g_assert_cmpint (r.stop - r.off_at, >=, VFS495_OFF_MIN_TAIL);
+        /* the same verdict, and as good a print */
+        g_assert_cmpint (r.early.verdict, ==, r.full.verdict);
+        if (r.full.verdict == VFS495_SWIPE_OK)
+          {
+            /* the bar of /assemble/normal, or near the full stream's when that is lower */
+            g_assert_cmpfloat (r.early.match.correlation, >=, MIN (0.6, r.full.match.correlation - 0.1));
+            g_assert_cmpint (r.early.info.rows, >=, r.full.info.rows * 9 / 10);
+          }
+        off_result_clear (&r);
+      }
+}
+
+/* not reported when it cannot be sure: a tail too short to stitch from (the whole stream is
+ * processed then, as before), a finger resting a long time, or no finger at all */
+static void
+test_finger_off_not_reported (void)
+{
+  for (guint32 seed = 1; seed <= 3; seed++)
+    {
+      SimSwipe s = sim_swipe_default ();
+      OffResult r;
+
+      s.seed = seed;
+      s.tail_lines = VFS495_OFF_MIN_TAIL - 50;
+      r = finger_off (seed, &s);
+      g_assert_cmpint (r.stop, ==, -1);
+      off_result_clear (&r);
+
+      /* resting for 1500 lines before moving: not reported until it has moved and left */
+      s = sim_swipe_default ();
+      s.seed = seed;
+      s.rest_lines = 1500;
+      r = finger_off (seed, &s);
+      g_assert_cmpint (r.off_at, >=, r.lines - s.tail_lines - 5);
+      g_assert_cmpint (r.early.verdict, ==, r.full.verdict);
+      off_result_clear (&r);
+    }
+
+  {
+    g_autofree guint8 *flat = g_malloc (2000 * VFS495_LINE_WIDTH);
+    GRand *rand = g_rand_new_with_seed (1);
+    Vfs495FingerOff off;
+
+    /* the sensor's no-finger level with a column pattern and noise */
+    for (int i = 0; i < 2000; i++)
+      for (int c = 0; c < VFS495_LINE_WIDTH; c++)
+        flat[i * VFS495_LINE_WIDTH + c] = (guint8) (122 + (c * 7) % 11 - 5 + g_rand_int_range (rand, -4, 5));
+    vfs495_finger_off_init (&off);
+    for (int i = 0; i < 2000; i++)
+      g_assert_false (vfs495_finger_off_push (&off, flat + (gsize) i * VFS495_LINE_WIDTH));
+    g_rand_free (rand);
+  }
+}
+
 /* ---- command file -------------------------------------------------------------------------- */
 
 static void
@@ -761,6 +970,9 @@ main (int argc, char **argv)
   g_test_add_func ("/stream/round-trip", test_stream_round_trip);
   g_test_add_func ("/stream/dropped-frames", test_stream_dropped_frames);
   g_test_add_func ("/stream/wrong-key", test_stream_wrong_key);
+  g_test_add_func ("/stream/incremental", test_stream_incremental);
+  g_test_add_func ("/finger-off/swipes", test_finger_off_swipes);
+  g_test_add_func ("/finger-off/not-reported", test_finger_off_not_reported);
   g_test_add_func ("/commands/parse", test_commands_parse);
   g_test_add_func ("/commands/malformed", test_commands_malformed);
   g_test_add_func ("/crypto/records", test_crypto_records);

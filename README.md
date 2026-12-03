@@ -246,6 +246,23 @@ Verified on an HP ZBook 17 G3, Ubuntu 25.10, sensor firmware 04.60.00.0104 Falco
     never carries devices across a suspend. From a systemd sleep hook the restart came while
     logind was still finishing the sleep, and fprintd could not take its sleep inhibitor
     (28 warnings in October); since 0.6.0 a unit ordered after the sleep targets restarts it.
+29. **Most of a swipe's stream comes after the finger has left.** The sensor streams on for
+    1,000-3,000 lines after the finger leaves, and no command may be sent until it stops
+    (finding 15), so the driver waited for all of them, plus 80 ms of silence, before it even
+    started stitching. The sensor uses 64-byte packets (USB full speed, about 1 MB/s at
+    most), so at 272 bytes per line that tail costs at least 0.3-0.8 s per swipe. Since 0.7.0
+    the driver decodes the stream as it arrives, watches the spread of each line's main
+    pixels (about 45 grey levels under any part of a finger against about 9 without one in
+    the simulator), and once the finger has been gone for a quarter of the finger's lines
+    (at least 300, at most 1,000) it stitches the lines so far and reports the image while
+    the sensor streams on. The stitcher takes its no-finger level from the last quarter of
+    the lines, so that much tail is kept. In the simulator (27 swipes: normal, slow, varying
+    speed, noisy, dead column, too fast, off centre, resting) the finger-off line was found
+    within 10 lines every time and every verdict matched the whole stream's. With the
+    simulator's 1,200-line tail about 725 lines were no longer waited for (260 for a very
+    slow swipe, which keeps a longer tail), and about 2,500 with a 3,000-line tail. When the sensor's
+    levels do not separate (a finger never clearly seen, a tail too short), nothing is
+    reported early and the whole stream is processed as before.
 
 ## Image quality (Phase 2, in progress)
 
@@ -316,6 +333,16 @@ swipes of the same sitting scored 83-120.
 inside 19 measured swipes was 4 ms and in HP's recordings 21 ms; one early test swipe paused
 after its first 3 frames and resumed within 200 ms.
 
+**The image does not wait for the end of the stream** (since 0.7.0, finding 29). The driver
+decodes the stream while it arrives (`Vfs495StreamDecoder`, which gives exactly the lines of the
+whole-stream decoder however the bytes are split) and stitches as soon as the finger has left
+(`vfs495_finger_off_push`). It reports the image or retry and the finger leaving at once, so
+libfprint matches and fprintd answers while the sensor streams on; the stream is still drained
+and the sensor aborted as before, and the next arming follows as soon as it is. Setting
+`VFS495_EARLY_FINISH=0` in fprintd's environment (for example in
+`/etc/systemd/system/fprintd.service.d/vfs495-driver.conf`) restores processing after the
+stream ends.
+
 **Enrollment takes 8 swipes** (libfprint's default for image devices is 5). Simulated with
 libfprint's matcher on 31 right-index swipes from five sessions (all 1640 pairs of 41 images
 scored), enrolling in one sitting and verifying with swipes from other sessions: 1 template
@@ -357,7 +384,8 @@ the journal cannot: the swipes themselves.
 
 Per swipe the driver writes a folder with `swipe.json` (action, verdict, the stitcher's
 measurements, sequence gaps, abort status, setup, wait, swipe, decode and stitch times, port
-resets, error recovery), `stream.dec` (the decrypted frames) and `image.pgm` (the stitched
+resets, error recovery, whether it was processed early and the line where the finger left;
+abort status and bytes after the abort are not known yet for an early swipe), `stream.dec` (the decrypted frames) and `image.pgm` (the stitched
 image, also for rejected swipes); `events.log` lists every session step with millisecond
 times. Everything is root-only (folders 0700, files 0600), the newest 500 swipes are kept,
 recording stops by itself at the chosen date, and systemd-tmpfiles deletes anything older
@@ -368,12 +396,15 @@ These are fingerprint scans: a bundle belongs only with whoever works on the dri
 
 `meson test -C build/driver` runs four kinds:
 
-- **unit** (`driver/tests/vfs495-unit.c`, 19 tests, no recorded data, runs in CI): the
+- **unit** (`driver/tests/vfs495-unit.c`, 22 tests, no recorded data, runs in CI): the
   stitcher on simulated swipes (`driver/tests/vfs495-sim.c`: a synthetic fingertip with
   irregular ridges swiped over the two sensing lines with the measured pixel levels, noise and
   column pattern) for speed, scale, image fidelity and every verdict, a dead column, and
   thread-independent output; the stream decoder round trip through AES and frames, with lost
-  frames and junk; the command file parser against malformed files; the record layer, and the
+  frames and junk; the incremental decoder against the whole-stream one, pushed in uneven
+  pieces; finger-off detection on every kind of simulated swipe (reported only after the
+  finger has left, same verdict and as good a print as from the whole stream) and its
+  refusals (short tail, long rest, no finger); the command file parser against malformed files; the record layer, and the
   key exchange against an RSA key made in the test (the sensor's side decrypts the pre-master
   secret and verifies the host's Finished); signed patches; the diagnostics' on/off switch,
   files, permissions and pruning.
@@ -385,7 +416,8 @@ These are fingerprint scans: a bundle belongs only with whoever works on the dri
   byte for byte. The driver runs in libfprint's emulation mode (`FP_DEVICE_EMULATION=1`), where
   its random values (handshake randoms, RSA padding, image key) come from a fixed sequence, so
   the replayed session matches the recording. The recordings hold a fingerprint and stay in
-  `captures/umockdev/`; re-record after changing the command data or what the driver sends.
+  `captures/umockdev/`; re-record after changing the command data or what the driver sends, and
+  after 0.7.0's early finish, which stitches from fewer lines than the whole stream.
 - **fuzz-corpus** replays of the fuzz corpus (see "Hardening").
 
 The simulator also showed a limit of the stitcher: it finds the finger from ridge energy
@@ -511,8 +543,10 @@ may matter across temperature or sensor units.
   (`list`, `open`, `capture`, `enroll`, `verify`). Driver design notes:
   - it resets the USB port on open (finding 16) and on recovery;
   - four data reads stay pending from arming until after the abort (finding 19); a swipe ends
-    after a silence (finding 20, "Swipe feedback"); decoding and stitching run in a worker
-    thread;
+    after a silence (finding 20, "Swipe feedback"); the stream is decoded as it arrives, and
+    stitching runs in a worker thread as soon as the finger has left, while the rest of the
+    stream drains (finding 29); if libfprint asks for the next finger meanwhile (enrollment),
+    the driver arms again as soon as the stream has ended;
   - an error before a finger is reported triggers one silent reset and setup; an error
     during a swipe asks for a retry; suspend stops while waiting for a finger, and resume
     sets up again;
@@ -536,8 +570,8 @@ may matter across temperature or sensor units.
   change, `build/driver/vfs495-test --update driver/tests/golden.txt captures` updates it.
   `driver/tests/make-vectors.py` extracts the session vectors from recordings.
 - `driver/fuzz/` holds fuzz targets for every parser of untrusted bytes (the command file, the
-  record layer and handshake reply, signed patches against a flash block, swipe frames, the
-  stitcher), built as libFuzzer fuzzers with clang or as replayers of the private corpus in
+  record layer and handshake reply, signed patches against a flash block, swipe frames and the
+  incremental decoder with finger-off detection, the stitcher), built as libFuzzer fuzzers with clang or as replayers of the private corpus in
   `captures/fuzz/`. `driver/tools/hardening-check.sh` runs the regression tests and the
   corpus replay with AddressSanitizer and UndefinedBehaviorSanitizer (see "Hardening").
 - `captures/` holds recordings. It is git-ignored: recordings contain the sensor serial,

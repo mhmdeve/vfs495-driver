@@ -212,10 +212,10 @@ vfs495_diag_swipe (Vfs495Diag *diag, const Vfs495DiagSwipe *w, const guint8 *pla
   g_string_append_printf (json,
                           "  \"lines\": %d,\n  \"frames\": %u,\n  \"sequence_gaps\": %u,\n  \"stray_bytes\": %u,\n"
                           "  \"stream_bytes\": %u,\n  \"after_abort\": %u,\n  \"abort_status\": \"%04x\",\n"
-                          "  \"port_reset\": %s,\n  \"recovering\": %s,\n",
+                          "  \"port_reset\": %s,\n  \"recovering\": %s,\n  \"early\": %s,\n  \"off_line\": %d,\n",
                           w->lines, w->decoded.frames, w->decoded.gaps, w->decoded.stray, w->stream_bytes,
                           w->after_abort, w->abort_status, w->port_reset ? "true" : "false",
-                          w->recovering ? "true" : "false");
+                          w->recovering ? "true" : "false", w->early ? "true" : "false", w->off_line);
   g_string_append_printf (json,
                           "  \"ms\": {\"setup\": %.1f, \"wait\": %.1f, \"swipe\": %.1f, \"decode\": %.1f, "
                           "\"assemble\": %.1f},\n",
