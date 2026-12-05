@@ -29,6 +29,7 @@ typedef struct
   double fast;           /* share of confident lags below the trusted minimum (too fast) */
   double median_lag;     /* median trusted lag in lines (small: fast swipe) */
   double coverage;       /* share of columns carrying ridges (low: finger off to a side) */
+  double detail_fraction; /* share of output pixels with non-clipped ridge detail */
 } Vfs495AssembleInfo;
 
 /*

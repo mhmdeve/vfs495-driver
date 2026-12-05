@@ -749,12 +749,34 @@ vfs495_assemble (const guint8 *lines8, int n, Vfs495AssembleInfo *info, GError *
   hi_p = percentile (out, rows * w, 99);
   u8 = g_new (guint8, (gsize) rows * w);
   for (gsize i = 0; i < (gsize) rows * w; i++)
-    u8[i] = (guint8) CLAMP ((out[i] - lo_p) / (hi_p - lo_p) * 255.0, 0, 255);
+    u8[i] = (guint8) CLAMP ((out[i] - lo_p) / (hi_p - lo_p + EPS) * 255.0, 0, 255);
 
   info->first_line = first;
   info->last_line = last;
   info->rows = rows;
   info->bad_columns = nbad;
+
+  /*
+   * A plausible lag track is not sufficient evidence of a fingerprint: weak sensor structure
+   * can still produce a geometrically plausible stitch. Reject images that collapse to mostly
+   * clipped black/white pixels after normalisation. The 2026-12-05 live bundle showed 0.1-2.5%
+   * non-clipped pixels in three unusable captures, versus 96.6% in its recognisable capture.
+   */
+  {
+    gsize detailed = 0;
+    gsize total = (gsize) rows * w;
+
+    for (gsize i = 0; i < total; i++)
+      detailed += u8[i] >= 8 && u8[i] <= 247;
+    info->detail_fraction = (double) detailed / total;
+    if (info->detail_fraction < 0.05)
+      {
+        g_free (u8);
+        g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_FAILED,
+                             "fingerprint image has insufficient ridge detail");
+        return NULL;
+      }
+  }
   return u8;
 }
 

@@ -223,9 +223,9 @@ vfs495_diag_swipe (Vfs495Diag *diag, const Vfs495DiagSwipe *w, const guint8 *pla
   g_string_append_printf (json,
                           "  \"assembly\": {\"first_line\": %d, \"last_line\": %d, \"rows\": %d, \"bad_columns\": %d, "
                           "\"region_lines\": %d, \"trusted\": %d, \"confident\": %.4f, \"fast\": %.4f, "
-                          "\"still\": %.4f, \"median_lag\": %.1f, \"coverage\": %.4f}\n}\n",
+                          "\"still\": %.4f, \"median_lag\": %.1f, \"coverage\": %.4f, \"detail_fraction\": %.4f}\n}\n",
                           i->first_line, i->last_line, i->rows, i->bad_columns, i->region_lines, i->trusted,
-                          i->confident, i->fast, i->still_fraction, i->median_lag, i->coverage);
+                          i->confident, i->fast, i->still_fraction, i->median_lag, i->coverage, i->detail_fraction);
   write_file (dir, "swipe.json", json->str, json->len);
   if (plain)
     write_file (dir, "stream.dec", plain, plain_len);

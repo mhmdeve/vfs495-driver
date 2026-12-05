@@ -65,6 +65,7 @@ test_assemble_normal (void)
       /* nearly all of the 560 rows that passed, at the right scale */
       g_assert_cmpint (r.info.rows, >=, 480);
       g_assert_cmpfloat (r.info.coverage, >=, 0.85);
+      g_assert_cmpfloat (r.info.detail_fraction, >=, 0.05);
       g_assert_cmpfloat (r.match.correlation, >=, 0.6);
       g_assert_cmpfloat (fabs (r.match.scale - 1), <=, 0.15);
       g_free (r.image);
