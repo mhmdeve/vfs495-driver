@@ -1160,6 +1160,14 @@ capture_handler (FpiSsm *ssm, FpDevice *dev)
           fpi_ssm_mark_failed (ssm, g_steal_pointer (&self->read_error));
           return;
         }
+      if (self->decoder && !self->off_seen)
+        {
+          int decoded_lines = 0;
+          vfs495_stream_decoder_lines (self->decoder, &decoded_lines);
+          note_warn (self, "finger-off not detected: %d decoded lines, peak %.2f, floor %.2f, contrast %.2f, low_since %d",
+                     decoded_lines, self->off.peak, self->off.floor,
+                     self->off.peak - self->off.floor, self->off.low_since);
+        }
       self->after_abort = self->stream->len - self->stream_len;
       g_byte_array_set_size (self->stream, self->stream_len);
       if (self->early_started)
