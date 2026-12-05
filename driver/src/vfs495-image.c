@@ -249,7 +249,7 @@ vfs495_finger_off_push (Vfs495FingerOff *f, const guint8 *line)
   f->floor = MIN (f->floor, smooth);
 
   /* a finger must have been there: ridges well above the level without one */
-  thr = f->floor + 0.2 * (f->peak - f->floor);
+  thr = f->floor + 0.1 * (f->peak - f->floor);
   /* Do not require the finger energy to be twice the no-finger level. On some VFS495
    * units the fixed column pattern keeps the raw line deviation relatively high even with
    * no finger, so a real swipe can have a clear, sustained drop without a 2:1 ratio.
