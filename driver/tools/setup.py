@@ -798,10 +798,15 @@ def run_gui(demo=False):
                 self._fail(f"Preview needs libfprint bindings (gir1.2-fprint-2.0): {exc}")
                 self._set_busy(None)
                 return
+            # The context owns the USB context the device uses; it must outlive the
+            # async open/capture/close, or libusb submits transfers on freed memory
+            # (segfault in libusb_submit_transfer). Keep it until _preview_closed.
             ctx = FPrint.Context()
+            self._preview_ctx = ctx
             ctx.enumerate()
             devices = [d for d in ctx.get_devices() if d.get_driver() == "vfs495"] or ctx.get_devices()
             if not devices:
+                self._preview_ctx = None
                 self._fail("No fingerprint reader found for preview.")
                 self._set_busy(None)
                 return
@@ -820,6 +825,7 @@ def run_gui(demo=False):
                 dev.open_finish(result)
             except GLib.Error as exc:
                 self._preview_dev = None
+                self._preview_ctx = None
                 if self.busy == "preview":
                     hint = ("Reinstall the driver package (it grants your session access "
                             "to the reader), or replug the reader, then retry."
@@ -861,6 +867,7 @@ def run_gui(demo=False):
                 pass
             if self._preview_dev is dev:
                 self._preview_dev = None
+                self._preview_ctx = None   # now the USB context may go
 
         def _show_preview_image(self, gray, width, height, caption):
             rgb = bytearray(width * height * 3)
