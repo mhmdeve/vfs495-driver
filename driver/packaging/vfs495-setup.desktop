@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Fingerprint Setup
+Comment=Enroll up to all 10 fingers for the VFS495 fingerprint reader
+Exec=vfs495-setup
+Icon=auth-fingerprint-symbolic
+Terminal=false
+Categories=Settings;Security;
+Keywords=fingerprint;fprintd;enroll;login;VFS495;

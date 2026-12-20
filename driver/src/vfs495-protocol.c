@@ -3,6 +3,7 @@
 #include <openssl/core_names.h>
 #include <openssl/evp.h>
 #include <openssl/param_build.h>
+#include <openssl/crypto.h>
 #include <openssl/rand.h>
 #include <openssl/rsa.h>
 #include <string.h>
@@ -11,16 +12,17 @@
 
 /* ---- crypto primitives (Validity SSLv3 variant) ---------------------------------------- */
 
-static void
+static gboolean
 digest (const EVP_MD *md, const guint8 *const *parts, const gsize *lens, int n, guint8 *out)
 {
   EVP_MD_CTX *ctx = EVP_MD_CTX_new ();
+  gboolean ok = ctx && EVP_DigestInit_ex (ctx, md, NULL) == 1;
 
-  EVP_DigestInit_ex (ctx, md, NULL);
-  for (int i = 0; i < n; i++)
-    EVP_DigestUpdate (ctx, parts[i], lens[i]);
-  EVP_DigestFinal_ex (ctx, out, NULL);
+  for (int i = 0; ok && i < n; i++)
+    ok = EVP_DigestUpdate (ctx, parts[i], lens[i]) == 1;
+  ok = ok && EVP_DigestFinal_ex (ctx, out, NULL) == 1;
   EVP_MD_CTX_free (ctx);
+  return ok;
 }
 
 /* SSLv3 PRF: MD5(secret + SHA1(salt + secret + a + b)) with salts "A", "BB", "CCC", ... */
@@ -124,7 +126,11 @@ aes_cbc (const guint8 *key, guint8 *iv, gboolean encrypt, const guint8 *in, gsiz
 static GByteArray *
 record_seal (Vfs495Direction *d, guint8 type, const guint8 *data, gsize len)
 {
-  gsize body_len = len + 20;
+  gsize body_len;
+
+  if (len > 60000)   /* the record header carries the length in 16 bits */
+    return NULL;
+  body_len = len + 20;
   gsize padlen = 16 - body_len % 16;
   g_autofree guint8 *body = g_malloc (body_len + padlen);
   GByteArray *rec = g_byte_array_sized_new (5 + body_len + padlen);
@@ -136,7 +142,11 @@ record_seal (Vfs495Direction *d, guint8 type, const guint8 *data, gsize len)
   memset (body + body_len, (int) (padlen - 1), padlen);
   g_byte_array_append (rec, hdr, 5);
   g_byte_array_set_size (rec, 5 + body_len + padlen);
-  aes_cbc (d->key, d->iv, TRUE, body, body_len + padlen, rec->data + 5);
+  if (!aes_cbc (d->key, d->iv, TRUE, body, body_len + padlen, rec->data + 5))
+    {
+      g_byte_array_unref (rec);
+      return NULL;
+    }
   return rec;
 }
 
@@ -144,18 +154,23 @@ static gboolean
 record_open (Vfs495Direction *d, guint8 type, const guint8 *ct, gsize len, GByteArray *out, GError **error)
 {
   g_autofree guint8 *pt = g_malloc (len);
-  guint8 mac[20];
+  guint8 mac[20], iv[16];
   gsize padlen, body_len;
 
-  if (len == 0 || len % 16 != 0 || !aes_cbc (d->key, d->iv, FALSE, ct, len, pt))
+  memcpy (iv, d->iv, sizeof iv);
+  if (len == 0 || len % 16 != 0 || !aes_cbc (d->key, iv, FALSE, ct, len, pt))
     goto bad;
   padlen = pt[len - 1] + 1;
   if (padlen + 20 > len)
     goto bad;
+  for (gsize i = 0; i < padlen; i++)
+    if (pt[len - padlen + i] != padlen - 1)
+      goto bad;
   body_len = len - padlen - 20;
   record_mac (d, type, pt, body_len, mac);
-  if (memcmp (mac, pt + body_len, 20) != 0)
+  if (CRYPTO_memcmp (mac, pt + body_len, 20) != 0)
     goto bad;
+  memcpy (d->iv, iv, sizeof iv);   /* only a verified record moves the chaining IV */
   d->seq++;
   g_byte_array_append (out, pt, body_len);
   return TRUE;
@@ -182,7 +197,7 @@ gboolean
 vfs495_random (guint8 *buf, gsize len)
 {
   if (!deterministic)
-    return RAND_bytes (buf, (int) len) == 1;
+    return len <= G_MAXINT && RAND_bytes (buf, (int) len) == 1;
   /* SHA-256 of a label and a counter: the same bytes in every run */
   for (gsize done = 0; done < len; done += 32)
     {
@@ -347,12 +362,18 @@ vfs495_crypto_key_exchange (Vfs495Crypto *c, const guint8 *sh, gsize sh_len, con
       g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_FAILED, "no ClientHello sent");
       return NULL;
     }
-  if (sh_len < 43 || sh[0] != 0x16)
+  /* one handshake record holding exactly one ServerHello: 16 03 00 <len> 02 <len24> 03 00
+   * <32-byte random>. Anything else is not the sensor this protocol was recorded from, and
+   * silently truncating it would hash a different transcript than the sensor sent. */
+  if (sh_len < 43 || sh[0] != 0x16 || sh[1] != 0x03 || sh[2] != 0x00 ||
+      ((gsize) sh[3] << 8 | sh[4]) != sh_len - 5 || sh[5] != 0x02 ||
+      ((gsize) sh[6] << 16 | (gsize) sh[7] << 8 | sh[8]) != sh_len - 9 ||
+      sh[9] != 0x03 || sh[10] != 0x00)
     {
       g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_FAILED, "no ServerHello from sensor");
       return NULL;
     }
-  sh_hs_len = (gsize) sh[3] << 8 | sh[4];
+  sh_hs_len = sh_len - 5;
   if (!rsa_encrypt (modulus_le, c->premaster, sizeof c->premaster, enc, error))
     return NULL;
   memcpy (cke_hs + 4, enc, RSA_LEN);
@@ -360,11 +381,16 @@ vfs495_crypto_key_exchange (Vfs495Crypto *c, const guint8 *sh, gsize sh_len, con
   vfs495_crypto_derive (c, c->premaster, c->client_random, server_random, master, keyblock);
 
   g_byte_array_append (hs, c->hello->data, c->hello->len);
-  g_byte_array_append (hs, sh + 5, MIN (sh_hs_len, sh_len - 5));
+  g_byte_array_append (hs, sh + 5, sh_hs_len);
   g_byte_array_append (hs, cke_hs, sizeof cke_hs);
   vfs495_crypto_finished (master, hs->data, hs->len, fin);
   memcpy (fin_hs + 4, fin, 36);
   fin_rec = record_seal (&c->client, 0x16, fin_hs, sizeof fin_hs);
+  if (!fin_rec)
+    {
+      g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_FAILED, "cannot seal the Finished record");
+      return NULL;
+    }
 
   flight = g_byte_array_new ();
   {
@@ -389,10 +415,31 @@ vfs495_crypto_open (Vfs495Crypto *c, const guint8 *reply, gsize len, GError **er
   GByteArray *out = g_byte_array_new ();
   gsize pos = 0;
 
-  while (pos + 5 <= len)
+  if (len == 0)
     {
-      gsize n = (gsize) reply[pos + 3] << 8 | reply[pos + 4];
+      g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA, "empty reply from sensor");
+      g_byte_array_unref (out);
+      return NULL;
+    }
+  while (pos < len)
+    {
+      gsize n;
 
+      if (len - pos < 5)
+        {
+          g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA, "trailing bytes in sensor reply");
+          g_byte_array_unref (out);
+          return NULL;
+        }
+      n = (gsize) reply[pos + 3] << 8 | reply[pos + 4];
+      /* handshake, alert or application data, SSLv3 version, one bounded record */
+      if ((reply[pos] != 0x15 && reply[pos] != 0x16 && reply[pos] != 0x17) ||
+          reply[pos + 1] != 0x03 || reply[pos + 2] != 0x00 || n == 0 || n > VFS495_REPLY_MAX)
+        {
+          g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA, "bad record header from sensor");
+          g_byte_array_unref (out);
+          return NULL;
+        }
       if (pos + 5 + n > len)
         {
           g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA, "truncated record");
@@ -412,19 +459,40 @@ vfs495_crypto_open (Vfs495Crypto *c, const guint8 *reply, gsize len, GError **er
 gboolean
 vfs495_crypto_finish (Vfs495Crypto *c, const guint8 *reply, gsize len, GError **error)
 {
+  const guint8 ccs[6] = { 0x14, 0x03, 0x00, 0x00, 0x01, 0x01 };
   g_autoptr(GByteArray) extra = NULL;
+  gsize rec_len;
 
-  if (len < 6 || reply[0] != 0x14)
+  if (len < sizeof ccs + 5 || memcmp (reply, ccs, sizeof ccs) != 0)
     {
       g_set_error (error, G_IO_ERROR, G_IO_ERROR_FAILED, "sensor rejected the handshake (%02x %02x)",
                    len > 0 ? reply[0] : 0, len > 6 ? reply[len - 1] : 0);
       return FALSE;
     }
-  /* CCS (6 bytes), then the encrypted server Finished (seq 0) and one unsolicited record */
-  extra = vfs495_crypto_open (c, reply + 6, len - 6, error);
+  /* CCS, then the encrypted server Finished (seq 0) and one unsolicited record (seq 1),
+   * which must be decrypted to keep the IV and sequence number in step. The Finished record
+   * is checked structurally (handshake type, 36-byte body) and every record is MAC-checked
+   * by vfs495_crypto_open, which only a sensor holding the private key for the flash RSA
+   * key can pass; a reply of CCS alone, or with a first record that is not a Finished, is
+   * refused instead of being waved through. */
+  rec_len = (gsize) reply[sizeof ccs + 3] << 8 | reply[sizeof ccs + 4];
+  if (reply[sizeof ccs] != 0x16 || sizeof ccs + 5 + rec_len > len)
+    {
+      g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_FAILED, "sensor sent no Finished record");
+      return FALSE;
+    }
+  extra = vfs495_crypto_open (c, reply + sizeof ccs, len - sizeof ccs, error);
   g_clear_pointer (&c->hello, g_byte_array_unref);
   explicit_bzero (c->client_random, sizeof c->client_random);
-  return extra != NULL;
+  if (!extra)
+    return FALSE;
+  if (extra->len < 40 || extra->data[0] != 0x14 || extra->data[1] != 0x00 ||
+      extra->data[2] != 0x00 || extra->data[3] != 0x24)
+    {
+      g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_FAILED, "sensor Finished has the wrong shape");
+      return FALSE;
+    }
+  return TRUE;
 }
 
 GByteArray *
@@ -469,7 +537,10 @@ vfs495_patch_for_sensor (const guint8 *payload, gsize len, const guint8 *flash, 
       g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA, "not a signed patch");
       return NULL;
     }
-  for (gsize i = 0; flash && i + label_len + hmac_len <= flash_len; i++)
+  /* the cache is four 40-byte entries at the end of the 4096-byte flash block (README,
+   * finding 3); searching every offset could match the label inside unrelated flash data
+   * and send the 32 bytes after it as a signature the sensor never cached */
+  for (gsize i = 3936; flash && flash_len >= 4096 && i + label_len + hmac_len <= 4096; i += 40)
     if (memcmp (flash + i, payload, label_len) == 0)
       {
         /* 06 | 02 00 | 20 00 | HMAC | body */

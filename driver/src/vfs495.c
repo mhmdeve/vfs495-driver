@@ -300,8 +300,15 @@ run_plain (FpiSsm *parent, FpiDeviceVfs495 *self, const guint8 *payload, gsize l
 static void
 run_session (FpiSsm *parent, FpiDeviceVfs495 *self, const guint8 *payload, gsize len, guint32 data_len)
 {
-  run_cmd_full (parent, self, vfs495_crypto_seal (&self->crypto, 0x17, payload, len), payload[0], TRUE,
-                data_len);
+  GByteArray *sealed = vfs495_crypto_seal (&self->crypto, 0x17, payload, len);
+
+  if (!sealed)
+    {
+      fpi_ssm_mark_failed (parent, fpi_device_error_new_msg (FP_DEVICE_ERROR_GENERAL,
+                                                              "cannot seal command %02x", payload[0]));
+      return;
+    }
+  run_cmd_full (parent, self, sealed, payload[0], TRUE, data_len);
 }
 
 static gboolean
@@ -571,7 +578,16 @@ read_cb (FpiUsbTransfer *transfer, FpDevice *dev, gpointer user_data, GError *er
     {
       ReadSlot *head = g_queue_pop_head (&self->inflight);
 
-      if (head->len > 0)
+      if (head->len > 0 && self->stream->len + (guint) head->len > VFS495_STREAM_MAX_BYTES)
+        {
+          if (!self->read_error)
+            {
+              note_warn (self, "swipe stream over %d bytes: refusing it", VFS495_STREAM_MAX_BYTES);
+              self->read_error = fpi_device_error_new_msg (FP_DEVICE_ERROR_PROTO, "swipe stream too long");
+            }
+          g_cancellable_cancel (self->read_cancel);
+        }
+      else if (head->len > 0)
         {
           if (self->stream->len == 0)
             self->first_data = g_get_monotonic_time ();
@@ -1379,7 +1395,14 @@ close_handler (FpiSsm *ssm, FpDevice *dev)
       break;
 
     case CLOSE_NOTIFY:
-      run_cmd_full (ssm, self, vfs495_crypto_seal (&self->crypto, 0x15, notify, 2), 0x15, FALSE, 0);
+      {
+        GByteArray *sealed = vfs495_crypto_seal (&self->crypto, 0x15, notify, 2);
+
+        if (sealed)
+          run_cmd_full (ssm, self, sealed, 0x15, FALSE, 0);
+        else
+          fpi_ssm_jump_to_state (ssm, CLOSE_NOTIFY_DONE);
+      }
       break;
 
     case CLOSE_NOTIFY_DONE:

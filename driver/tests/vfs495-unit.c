@@ -10,6 +10,7 @@
 #include <openssl/evp.h>
 #include <openssl/rsa.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "vfs495-assemble.h"
 #include "vfs495-commands.h"
@@ -435,9 +436,13 @@ test_finger_off_swipes (void)
         r = finger_off (seed, &s);
         finger_lines = r.lines - s.tail_lines;
 
-        /* reported, after the finger had left (within the smoothing), well before the end */
+        /* Reported after the finger had left, well before the end. off_at is where the
+         * smoothed energy crossed the threshold: as the fingertip leaves, contact (and
+         * energy) declines gradually, so the crossing can land up to one smoothing window
+         * before the last finger line. The early image is stitched from every line up to
+         * the stop, not truncated at off_at, and its quality is asserted below. */
         g_assert_cmpint (r.stop, >, 0);
-        g_assert_cmpint (r.off_at, >=, finger_lines - 5);
+        g_assert_cmpint (r.off_at, >=, finger_lines - VFS495_OFF_SMOOTH);
         g_assert_cmpint (r.off_at, <=, finger_lines + 2 * VFS495_OFF_SMOOTH);
         g_assert_cmpint (r.stop, <=, r.off_at + VFS495_OFF_MAX_TAIL);
         g_assert_cmpint (r.stop - r.off_at, >=, VFS495_OFF_MIN_TAIL);
@@ -474,7 +479,7 @@ test_finger_off_not_reported (void)
       s.seed = seed;
       s.rest_lines = 1500;
       r = finger_off (seed, &s);
-      g_assert_cmpint (r.off_at, >=, r.lines - s.tail_lines - 5);
+      g_assert_cmpint (r.off_at, >=, r.lines - s.tail_lines - VFS495_OFF_SMOOTH);
       g_assert_cmpint (r.early.verdict, ==, r.full.verdict);
       off_result_clear (&r);
     }
@@ -538,13 +543,13 @@ put_entry (GByteArray *b, guint8 phase, guint8 flags, guint16 key, guint32 data_
   g_byte_array_append (b, p, n);
 }
 
-/* a small command file: two commands and a descramble table (count may be wrong on purpose) */
+/* a small command file: pre, hello, setup, arm and a descramble table (count may be wrong) */
 static GByteArray *
 command_file (guint32 count, const guint16 *table)
 {
   GByteArray *b = g_byte_array_new ();
   const guint8 hdr[12] = { 'V', 'F', 'S', '4', '9', '5', 'C', '2', (guint8) count, 0, 0, 0 };
-  const guint8 status[1] = { 0x01 }, arm[120] = { 0x02 };
+  const guint8 status[1] = { 0x01 }, hello[50] = { 0x11 }, setup[4] = { 0x02 }, arm[120] = { 0x02 };
   guint8 t[2 * VFS495_LINE_WIDTH];
 
   for (int i = 0; i < VFS495_LINE_WIDTH; i++)
@@ -554,6 +559,8 @@ command_file (guint32 count, const guint16 *table)
     }
   g_byte_array_append (b, hdr, sizeof hdr);
   put_entry (b, VFS495_PHASE_PRE, 0, VFS495_NO_KEY, 4096, status, sizeof status);
+  put_entry (b, VFS495_PHASE_HELLO, 0, VFS495_NO_KEY, 0, hello, sizeof hello);
+  put_entry (b, VFS495_PHASE_SETUP, 0, VFS495_NO_KEY, 0, setup, sizeof setup);
   put_entry (b, VFS495_PHASE_ARM, 0, 10, 0, arm, sizeof arm);
   put_entry (b, VFS495_PHASE_DESCRAMBLE, 0, VFS495_NO_KEY, 0, t, sizeof t);
   return b;
@@ -569,15 +576,15 @@ test_commands_parse (void)
   const Vfs495Command *c;
 
   sim_descramble_table (table);
-  b = command_file (3, table);
+  b = command_file (5, table);
   cmds = vfs495_commands_parse (b->data, b->len, "test", &error);
   g_assert_no_error (error);
-  g_assert_cmpuint (cmds->commands->len, ==, 2);
+  g_assert_cmpuint (cmds->commands->len, ==, 4);
   c = g_ptr_array_index (cmds->commands, 0);
   g_assert_cmpint (c->phase, ==, VFS495_PHASE_PRE);
   g_assert_cmpuint (c->data_len, ==, 4096);
   g_assert_cmpuint (c->key_offset, ==, VFS495_NO_KEY);
-  c = g_ptr_array_index (cmds->commands, 1);
+  c = g_ptr_array_index (cmds->commands, 3);
   g_assert_cmpint (c->phase, ==, VFS495_PHASE_ARM);
   g_assert_cmpuint (c->key_offset, ==, 10);
   g_assert_cmpuint (g_bytes_get_size (c->payload), ==, 120);
@@ -601,25 +608,25 @@ test_commands_malformed (void)
 
   sim_descramble_table (table);
   {
-    g_autoptr(GByteArray) b = command_file (3, table);
+    g_autoptr(GByteArray) b = command_file (5, table);
     b->data[0] = 'X';                                  /* not a command file */
     expect_bad (b);
   }
   {
-    g_autoptr(GByteArray) b = command_file (4, table);  /* more entries than the file has */
+    g_autoptr(GByteArray) b = command_file (6, table);  /* more entries than the file has */
     expect_bad (b);
   }
   {
-    g_autoptr(GByteArray) b = command_file (2, table);  /* no descramble table */
+    g_autoptr(GByteArray) b = command_file (4, table);  /* no descramble table */
     expect_bad (b);
   }
   {
-    g_autoptr(GByteArray) b = command_file (3, table);
+    g_autoptr(GByteArray) b = command_file (5, table);
     g_byte_array_set_size (b, b->len - 1);              /* truncated table */
     expect_bad (b);
   }
   {
-    g_autoptr(GByteArray) b = command_file (3, table);
+    g_autoptr(GByteArray) b = command_file (5, table);
     b->data[12] = 9;                                   /* unknown phase */
     expect_bad (b);
   }
@@ -627,14 +634,38 @@ test_commands_malformed (void)
     guint16 dup[VFS495_LINE_WIDTH];
     memcpy (dup, table, sizeof dup);
     dup[5] = dup[6];                                   /* not a permutation */
-    g_autoptr(GByteArray) b = command_file (3, dup);
+    g_autoptr(GByteArray) b = command_file (5, dup);
     expect_bad (b);
   }
   {
     guint16 big[VFS495_LINE_WIDTH];
     memcpy (big, table, sizeof big);
     big[0] = VFS495_LINE_WIDTH;                        /* outside the line */
-    g_autoptr(GByteArray) b = command_file (3, big);
+    g_autoptr(GByteArray) b = command_file (5, big);
+    expect_bad (b);
+  }
+  {
+    g_autoptr(GByteArray) b = command_file (5, table);
+    g_byte_array_append (b, (const guint8 *) "x", 1);  /* trailing garbage */
+    expect_bad (b);
+  }
+  {
+    g_autoptr(GByteArray) b = command_file (5, table);
+    b->data[13] = 0x02;                                /* unknown flag on the first entry */
+    expect_bad (b);
+  }
+  {
+    g_autoptr(GByteArray) b = command_file (5, table);
+    /* first entry payload length 0: the driver would read payload[0] of an empty command */
+    b->data[12 + 8] = b->data[12 + 9] = b->data[12 + 10] = b->data[12 + 11] = 0;
+    expect_bad (b);
+  }
+  {
+    g_autoptr(GByteArray) b = command_file (5, table);
+    b->data[12 + 4] = 0xff;                            /* data_len far beyond any real block */
+    b->data[12 + 5] = 0xff;
+    b->data[12 + 6] = 0xff;
+    b->data[12 + 7] = 0x7f;
     expect_bad (b);
   }
 }
@@ -691,6 +722,79 @@ test_crypto_records (void)
     copy = host;
     g_assert_null (vfs495_crypto_open (&copy, rec->data, rec->len - 1, &error));
     g_assert_error (error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA);
+  }
+  /* trailing bytes, an unknown record type and an empty reply are refused, not ignored */
+  {
+    g_autoptr(GByteArray) rec = vfs495_crypto_seal (&sensor, 0x17, msg, sizeof msg);
+    g_autoptr(GError) error = NULL;
+    Vfs495Crypto copy = host;
+
+    g_byte_array_append (rec, (const guint8 *) "xyz", 3);
+    g_assert_null (vfs495_crypto_open (&copy, rec->data, rec->len, &error));
+    g_assert_error (error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA);
+    g_clear_error (&error);
+    copy = host;
+    rec->data[0] = 0x42;
+    g_assert_null (vfs495_crypto_open (&copy, rec->data, rec->len - 3, &error));
+    g_assert_error (error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA);
+    g_clear_error (&error);
+    copy = host;
+    g_assert_null (vfs495_crypto_open (&copy, rec->data, 0, &error));
+    g_assert_error (error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA);
+  }
+}
+
+/* the sensor's handshake reply: CCS alone is not a Finished, and neither is a first
+ * record that is not one; CCS + Finished + the unsolicited record is accepted */
+static void
+test_crypto_finish (void)
+{
+  const guint8 premaster[48] = { 3, 0, 7 }, cr[32] = { 1 }, sr[32] = { 2 };
+  const guint8 ccs[6] = { 0x14, 0x03, 0x00, 0x00, 0x01, 0x01 };
+  const guint8 fin_hs[40] = { 0x14, 0x00, 0x00, 0x24 };
+  guint8 master[48], keyblock[136];
+  Vfs495Crypto host = { 0 }, sensor;
+
+  vfs495_crypto_derive (&host, premaster, cr, sr, master, keyblock);
+  sensor = sensor_side (&host);
+  {
+    g_autoptr(GError) error = NULL;
+    Vfs495Crypto copy = host;
+
+    g_assert_false (vfs495_crypto_finish (&copy, ccs, sizeof ccs, &error));
+    g_assert_nonnull (error);
+  }
+  {
+    g_autoptr(GByteArray) reply = g_byte_array_new ();
+    g_autoptr(GByteArray) rec = NULL;
+
+    sensor = sensor_side (&host);
+    rec = vfs495_crypto_seal (&sensor, 0x17, fin_hs, sizeof fin_hs);
+    g_autoptr(GError) error = NULL;
+    Vfs495Crypto copy = host;
+
+    g_byte_array_append (reply, ccs, sizeof ccs);
+    g_byte_array_append (reply, rec->data, rec->len);   /* application data, not a Finished */
+    g_assert_false (vfs495_crypto_finish (&copy, reply->data, reply->len, &error));
+    g_assert_nonnull (error);
+  }
+  {
+    g_autoptr(GByteArray) reply = g_byte_array_new ();
+    g_autoptr(GByteArray) fin = NULL;
+    g_autoptr(GByteArray) extra = NULL;
+
+    sensor = sensor_side (&host);
+    fin = vfs495_crypto_seal (&sensor, 0x16, fin_hs, sizeof fin_hs);
+    extra = vfs495_crypto_seal (&sensor, 0x17, fin_hs, 4);
+    g_autoptr(GError) error = NULL;
+    Vfs495Crypto copy = host;
+
+    g_byte_array_append (reply, ccs, sizeof ccs);
+    g_byte_array_append (reply, fin->data, fin->len);
+    g_byte_array_append (reply, extra->data, extra->len);
+    g_assert_true (vfs495_crypto_finish (&copy, reply->data, reply->len, &error));
+    g_assert_no_error (error);
+    g_assert_cmpuint (copy.server.seq, ==, 2);
   }
 }
 
@@ -839,9 +943,18 @@ test_patch_for_sensor (void)
   g_assert_no_error (error);
   g_assert_cmpmem (rsa, len, payload + 8, sizeof payload - 8);
 
-  /* with the entry: 06 02 00 20 00, the cached HMAC, the body */
+  /* the label at a non-cache offset is not a cache entry: still the RSA form */
   memcpy (flash + 3000, label, 8);
-  memset (flash + 3008, 0xcc, 32);
+  memset (flash + 3008, 0xee, 32);
+  {
+    g_autofree guint8 *again = vfs495_patch_for_sensor (payload, sizeof payload, flash, sizeof flash, &len, &error);
+
+    g_assert_no_error (error);
+    g_assert_cmpmem (again, len, payload + 8, sizeof payload - 8);
+  }
+  /* with the entry in a cache slot: 06 02 00 20 00, the cached HMAC, the body */
+  memcpy (flash + 3936, label, 8);
+  memset (flash + 3936 + 8, 0xcc, 32);
   cached = vfs495_patch_for_sensor (payload, sizeof payload, flash, sizeof flash, &len, &error);
   g_assert_no_error (error);
   g_assert_cmpuint (len, ==, 5 + 32 + 20);
@@ -980,9 +1093,22 @@ test_diag_prune (void)
   g_autoptr(Vfs495Diag) d = vfs495_diag_open ();
   Vfs495DiagSwipe w = { .action = "verify", .verdict = "ok" };
 
-  for (int i = 0; i < VFS495_DIAG_MAX_SWIPES + 5; i++)
-    vfs495_diag_swipe (d, &w, NULL, 0, NULL, 0);
-  g_assert_cmpuint (count_swipes (dir), ==, VFS495_DIAG_MAX_SWIPES);
+  /* things that are not our swipe folders must survive pruning: a digit-named folder
+   * with a file in it, and a symlink with a swipe-like name pointing at it */
+  {
+    g_autofree char *keep = g_build_filename (dir, "20200101-keep", NULL);
+    g_autofree char *keep_file = g_build_filename (keep, "important.txt", NULL);
+    g_autofree char *link = g_build_filename (dir, "20200101-000000.000-verify", NULL);
+
+    g_assert_cmpint (g_mkdir (keep, 0700), ==, 0);
+    g_assert_true (g_file_set_contents (keep_file, "keep me", -1, NULL));
+    g_assert_cmpint (symlink (keep, link), ==, 0);
+    for (int i = 0; i < VFS495_DIAG_MAX_SWIPES + 5; i++)
+      vfs495_diag_swipe (d, &w, NULL, 0, NULL, 0);
+    g_assert_true (g_file_test (keep_file, G_FILE_TEST_EXISTS));
+    g_assert_true (g_file_test (link, G_FILE_TEST_IS_SYMLINK));
+  }
+  g_assert_cmpuint (count_swipes (dir), ==, VFS495_DIAG_MAX_SWIPES + 2);   /* + keep folder and link */
   remove_tree (dir);
   g_unsetenv ("VFS495_DIAG_DIR");
 }
@@ -1007,6 +1133,7 @@ main (int argc, char **argv)
   g_test_add_func ("/commands/parse", test_commands_parse);
   g_test_add_func ("/commands/malformed", test_commands_malformed);
   g_test_add_func ("/crypto/records", test_crypto_records);
+  g_test_add_func ("/crypto/finish", test_crypto_finish);
   g_test_add_func ("/crypto/handshake", test_crypto_handshake);
   g_test_add_func ("/crypto/deterministic", test_crypto_deterministic);
   g_test_add_func ("/patch/for-sensor", test_patch_for_sensor);

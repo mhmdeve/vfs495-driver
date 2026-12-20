@@ -1,4 +1,5 @@
 #include "vfs495-image.h"
+#include "vfs495-protocol.h"
 
 #include <math.h>
 #include <openssl/evp.h>
@@ -55,7 +56,7 @@ vfs495_decrypt_stream (const guint8 *stream, gsize len, const guint8 key[32], co
   int out_len = 0;
   gboolean ok;
 
-  if (usable > G_MAXINT - 16)
+  if (len > VFS495_STREAM_MAX_BYTES)
     {
       g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA, "image stream too long");
       return NULL;
@@ -143,7 +144,7 @@ vfs495_stream_decoder_push (Vfs495StreamDecoder *d, const guint8 *data, gsize le
   guint old_len = d->plain->len;
   int out_len = 0, added = 0;
 
-  if (len > G_MAXINT - 32 || (gsize) old_len + len + 16 > G_MAXUINT)
+  if (len > VFS495_STREAM_MAX_BYTES || (gsize) old_len + len > VFS495_STREAM_MAX_BYTES)
     {
       g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA, "image stream too long");
       return -1;

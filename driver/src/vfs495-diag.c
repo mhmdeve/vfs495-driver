@@ -1,6 +1,7 @@
 #include "vfs495-diag.h"
 
 #include <errno.h>
+#include <math.h>
 #include <fcntl.h>
 #include <glib/gstdio.h>
 #include <stdio.h>
@@ -20,15 +21,34 @@ vfs495_diag_open (void)
 {
   const char *dir = g_getenv ("VFS495_DIAG_DIR");
   g_autofree char *until_path = NULL;
-  g_autofree char *until = NULL;
+  char buf[32];
   Vfs495Diag *diag;
+  GStatBuf st;
   gint64 end;
+  ssize_t n;
+  int fd;
 
   dir = dir ? dir : VFS495_DIAG_DIR;
-  until_path = g_build_filename (dir, "until", NULL);
-  if (!g_file_get_contents (until_path, &until, NULL, NULL))
+  /* the folder holds fingerprint scans and pruning deletes inside it: it must be a real
+   * directory, not a symlink to somewhere else (the path can come from the environment) */
+  if (g_lstat (dir, &st) != 0 || !S_ISDIR (st.st_mode))
     return NULL;
-  end = g_ascii_strtoll (until, NULL, 10);
+  until_path = g_build_filename (dir, "until", NULL);
+  fd = g_open (until_path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW, 0);
+  if (fd < 0)
+    return NULL;
+  n = read (fd, buf, sizeof buf - 1);
+  close (fd);
+  if (n <= 0)
+    return NULL;
+  buf[n] = '\0';
+  {
+    char *endptr = NULL;
+
+    end = g_ascii_strtoll (buf, &endptr, 10);
+    if (endptr == buf || (*endptr != '\0' && *endptr != '\n'))
+      return NULL;
+  }
   if (end <= g_get_real_time () / G_USEC_PER_SEC)
     return NULL;
   diag = g_new0 (Vfs495Diag, 1);
@@ -90,7 +110,9 @@ vfs495_diag_event (Vfs495Diag *diag, const char *format, ...)
       g_autofree char *old = g_strconcat (path, ".1", NULL);
       g_rename (path, old);
     }
-  fd = g_open (path, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0600);
+  fd = g_open (path, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
+  if (fd >= 0)
+    fchmod (fd, 0600);   /* an existing log keeps no wider permissions than a new one */
   if (fd >= 0 && (f = fdopen (fd, "a")))
     {
       fprintf (f, "%s %+9.1f ms  %s\n", when, (g_get_monotonic_time () - diag->opened) / 1000.0, text);
@@ -129,16 +151,69 @@ static void
 write_file (const char *dir, const char *name, const void *data, gsize len)
 {
   g_autofree char *path = g_build_filename (dir, name, NULL);
-  g_autoptr(GError) error = NULL;
+  const guint8 *p = data;
+  int fd = g_open (path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
 
-  if (!g_file_set_contents_full (path, data, (gssize) len, G_FILE_SET_CONTENTS_NONE, 0600, &error))
-    g_warning ("diagnostics: %s", error->message);
+  if (fd < 0)
+    {
+      g_warning ("diagnostics: %s: %s", path, g_strerror (errno));
+      return;
+    }
+  while (len > 0)
+    {
+      ssize_t n = write (fd, p, len);
+
+      if (n < 0 && errno == EINTR)
+        continue;
+      if (n <= 0)
+        {
+          g_warning ("diagnostics: %s: %s", path, g_strerror (errno));
+          break;
+        }
+      p += n;
+      len -= (gsize) n;
+    }
+  close (fd);
 }
 
 static gint
 compare_names (gconstpointer a, gconstpointer b)
 {
   return strcmp (*(char *const *) a, *(char *const *) b);
+}
+
+/* A swipe folder of ours: YYYYMMDD-HHMMSS.mmm-action, optionally .N for a same-millisecond
+ * second swipe. Pruning deletes, so it must recognise only these -- never any digit-named
+ * directory that happens to sit in the folder, and never through a symlink. */
+static gboolean
+is_swipe_name (const char *name)
+{
+  static const char *actions[] = { "enroll", "verify", "identify", "capture", "other", "unknown" };
+  gsize len = strlen (name);
+
+  if (len < 8 + 1 + 6 + 1 + 3 + 1 + 5)
+    return FALSE;
+  for (int i = 0; i < 8; i++)
+    if (!g_ascii_isdigit (name[i]))
+      return FALSE;
+  if (name[8] != '-')
+    return FALSE;
+  for (int i = 9; i < 15; i++)
+    if (!g_ascii_isdigit (name[i]))
+      return FALSE;
+  if (name[15] != '.' || !g_ascii_isdigit (name[16]) || !g_ascii_isdigit (name[17]) ||
+      !g_ascii_isdigit (name[18]) || name[19] != '-')
+    return FALSE;
+  for (gsize a = 0; a < G_N_ELEMENTS (actions); a++)
+    {
+      gsize alen = strlen (actions[a]);
+
+      if (strncmp (name + 20, actions[a], alen) == 0 &&
+          (name[20 + alen] == '\0' ||
+           (name[20 + alen] == '.' && g_ascii_isdigit (name[21 + alen]))))
+        return TRUE;
+    }
+  return FALSE;
 }
 
 /* swipe folders are named by time, so sorted names are oldest first */
@@ -152,21 +227,25 @@ prune (Vfs495Diag *diag)
   if (!d)
     return;
   while ((name = g_dir_read_name (d)))
-    if (g_ascii_isdigit (name[0]))
+    if (is_swipe_name (name))
       g_ptr_array_add (swipes, g_strdup (name));
   if (swipes->len <= VFS495_DIAG_MAX_SWIPES)
     return;
   g_ptr_array_sort (swipes, compare_names);
   for (guint i = 0; i < swipes->len - VFS495_DIAG_MAX_SWIPES; i++)
     {
+      static const char *files[] = { "swipe.json", "stream.dec", "image.pgm" };
       g_autofree char *path = g_build_filename (diag->dir, g_ptr_array_index (swipes, i), NULL);
-      g_autoptr(GDir) sd = g_dir_open (path, 0, NULL);
-      const char *f;
+      GStatBuf st;
 
-      while (sd && (f = g_dir_read_name (sd)))
+      if (g_lstat (path, &st) != 0 || !S_ISDIR (st.st_mode))
+        continue;   /* a symlink or a plain file with a swipe-like name is not ours to delete */
+      for (gsize f = 0; f < G_N_ELEMENTS (files); f++)
         {
-          g_autofree char *fp = g_build_filename (path, f, NULL);
-          g_unlink (fp);
+          g_autofree char *fp = g_build_filename (path, files[f], NULL);
+
+          if (g_lstat (fp, &st) == 0 && S_ISREG (st.st_mode))
+            g_unlink (fp);
         }
       g_rmdir (path);
     }
@@ -219,13 +298,19 @@ vfs495_diag_swipe (Vfs495Diag *diag, const Vfs495DiagSwipe *w, const guint8 *pla
   g_string_append_printf (json,
                           "  \"ms\": {\"setup\": %.1f, \"wait\": %.1f, \"swipe\": %.1f, \"decode\": %.1f, "
                           "\"assemble\": %.1f},\n",
-                          w->setup_ms, w->wait_ms, w->swipe_ms, w->decode_ms, w->assemble_ms);
+                          isfinite (w->setup_ms) ? w->setup_ms : 0, isfinite (w->wait_ms) ? w->wait_ms : 0,
+                          isfinite (w->swipe_ms) ? w->swipe_ms : 0, isfinite (w->decode_ms) ? w->decode_ms : 0,
+                          isfinite (w->assemble_ms) ? w->assemble_ms : 0);
   g_string_append_printf (json,
                           "  \"assembly\": {\"first_line\": %d, \"last_line\": %d, \"rows\": %d, \"bad_columns\": %d, "
                           "\"region_lines\": %d, \"trusted\": %d, \"confident\": %.4f, \"fast\": %.4f, "
                           "\"still\": %.4f, \"median_lag\": %.1f, \"coverage\": %.4f, \"detail_fraction\": %.4f}\n}\n",
                           i->first_line, i->last_line, i->rows, i->bad_columns, i->region_lines, i->trusted,
-                          i->confident, i->fast, i->still_fraction, i->median_lag, i->coverage, i->detail_fraction);
+                          isfinite (i->confident) ? i->confident : 0, isfinite (i->fast) ? i->fast : 0,
+                          isfinite (i->still_fraction) ? i->still_fraction : 0,
+                          isfinite (i->median_lag) ? i->median_lag : 0,
+                          isfinite (i->coverage) ? i->coverage : 0,
+                          isfinite (i->detail_fraction) ? i->detail_fraction : 0);
   write_file (dir, "swipe.json", json->str, json->len);
   if (plain)
     write_file (dir, "stream.dec", plain, plain_len);

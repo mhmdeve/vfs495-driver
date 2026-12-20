@@ -51,6 +51,12 @@
 #define VFS495_READ_LEN          1088
 #define VFS495_READ_QUEUE        4
 
+/* A real swipe stream is well under 1 MB (a few thousand 272-byte frames, tail included).
+ * The stream has no length header and the driver runs as root, so cap it: a sensor (or
+ * something pretending to be one) streaming without pause must not grow fprintd's memory
+ * without bound for the whole swipe limit. */
+#define VFS495_STREAM_MAX_BYTES  (8 * 1024 * 1024)
+
 typedef struct
 {
   guint8  mac_key[20];
@@ -114,7 +120,7 @@ gboolean    vfs495_crypto_finish (Vfs495Crypto *c,
                                   gsize         len,
                                   GError      **error);
 
-/* an encrypted record (application data 0x17, alert 0x15) */
+/* an encrypted record (application data 0x17, alert 0x15); NULL if it cannot be sealed */
 GByteArray *vfs495_crypto_seal (Vfs495Crypto *c,
                                 guint8        type,
                                 const guint8 *data,

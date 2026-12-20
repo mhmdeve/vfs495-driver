@@ -18,10 +18,10 @@ TOD support.
 ```bash
 sudo apt install git build-essential meson ninja-build pkg-config curl python3 \
   libfprint-2-tod-dev libgusb-dev libssl-dev libglib2.0-dev fprintd libpam-fprintd
-git clone https://github.com/Ahmad-b1995/vfs495-driver.git
+git clone https://github.com/mhmdeve/vfs495-driver.git
 cd vfs495-driver
 sudo driver/tools/install-driver.sh
-fprintd-enroll
+vfs495-setup
 ```
 
 The build downloads HP's Linux driver package (SoftPaq sp84530, about 3 MB) from HP and
@@ -33,6 +33,22 @@ download, and its only literal bytes are about 290 bytes of protocol framing and
 derived from HP's download: build it yourself and do not redistribute the `.deb`. Updating is
 `git pull` and the same install command; enrolled prints are kept. Removing is
 `sudo apt purge vfs495-driver`, which also undoes the system changes below.
+
+### Setting up fingerprints (maximum: all 10 fingers)
+
+`vfs495-setup` is the setup GUI (also in your applications as **Fingerprint Setup**). fprintd
+knows ten named fingers — left and right thumb, index, middle, ring and little — and that is
+the maximum that can be enrolled per user: one print per finger, and any enrolled finger
+unlocks. The GUI shows all ten, enrolls one or all remaining fingers in a row, deletes, and
+tests unlock. While you enroll, an animated fingerprint fills in swipe by swipe (eight good
+swipes per finger, plus fprintd's duplicate check) with guidance for each swipe — centre,
+edges, tip, slower — like a phone's setup. **Preview a swipe** captures one swipe directly
+through libfprint and shows the real image the sensor saw, so you can judge your swipe
+technique; the preview image exists only in memory, is never saved, and is cleared when you
+leave the preview. Enrollment itself goes through fprintd, so prints are stored exactly where
+login, the lock screen and sudo look. From the command line the same maximum setup is
+`fprintd-enroll -f <finger>` for each of the ten finger names, and `fprintd-list "$USER"`
+shows what is enrolled. `vfs495-setup --demo` shows the flow with a simulated reader.
 
 What the package changes on your system:
 

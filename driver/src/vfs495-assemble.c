@@ -681,6 +681,11 @@ vfs495_assemble (const guint8 *lines8, int n, Vfs495AssembleInfo *info, GError *
   guint8 *u8;
 
   memset (info, 0, sizeof *info);
+  if (n > 32768)   /* far beyond a real swipe; keeps the double arrays bounded */
+    {
+      g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_FAILED, "swipe too long");
+      return NULL;
+    }
   if (n < 100)
     {
       g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_FAILED, "swipe too short");

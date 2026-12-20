@@ -131,7 +131,14 @@ read_cb (GObject *source, GAsyncResult *res, gpointer user_data)
             r->max_gap_ms = MAX (r->max_gap_ms, gap_ms);
           if (!r->first_data)
             r->first_data = now;
-          g_byte_array_append (r->out, head->buf, (guint) head->len);
+          if (r->out->len + (guint) head->len > VFS495_STREAM_MAX_BYTES)
+            {
+              if (!r->error)
+                g_set_error_literal (&r->error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA, "swipe stream too long");
+              g_cancellable_cancel (r->cancel);
+            }
+          else
+            g_byte_array_append (r->out, head->buf, (guint) head->len);
           r->last_data = now;
         }
       if (head->len >= 0 && head->len < VFS495_READ_LEN)
@@ -249,6 +256,11 @@ session_cmd (Vfs495Session *s, const guint8 *payload, gsize len, guint timeout, 
   g_autoptr(GByteArray) rec = vfs495_crypto_seal (&s->crypto, 0x17, payload, len);
   g_autoptr(GByteArray) resp = NULL;
 
+  if (!rec)
+    {
+      g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_FAILED, "cannot seal command");
+      return NULL;
+    }
   if (!usb_write (s, rec->data, rec->len, error))
     return NULL;
   resp = usb_read_cmd (s, timeout, error);
@@ -548,7 +560,7 @@ vfs495_session_close (Vfs495Session *s)
         g_debug ("closing command %02x: %s", p[0], error->message);
     }
   rec = vfs495_crypto_seal (&s->crypto, 0x15, notify, 2);
-  if (usb_write (s, rec->data, rec->len, NULL))
+  if (rec && usb_write (s, rec->data, rec->len, NULL))
     resp = usb_read_cmd (s, 1000, NULL);
   s->open = FALSE;
 }

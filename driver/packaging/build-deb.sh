@@ -66,6 +66,8 @@ chmod 0644 "$STAGE/usr/lib/systemd/system/fprintd.service.d/vfs495-driver.conf"
 source_dir() { sed "s|@SOURCE_DIR@|$ROOT|g" "$1" >"$2"; chmod "$3" "$2"; }
 install -d "$STAGE/usr/bin" "$STAGE/etc/vfs495-driver"
 install -D -m 0755 "$ROOT/driver/tools/scores.sh" "$STAGE/usr/bin/vfs495-scores"
+install -D -m 0755 "$ROOT/driver/tools/setup.py" "$STAGE/usr/bin/vfs495-setup"
+install -D -m 0644 "$PKG/vfs495-setup.desktop" "$STAGE/usr/share/applications/vfs495-setup.desktop"
 source_dir "$ROOT/driver/tools/check.py" "$STAGE/usr/bin/vfs495-check" 0755
 source_dir "$ROOT/driver/tools/diag.sh" "$STAGE/usr/bin/vfs495-diag" 0755
 install -D -m 0644 "$PKG/pam-config" "$STAGE/usr/share/pam-configs/vfs495-driver"
@@ -88,6 +90,7 @@ cat >"$STAGE/usr/share/doc/vfs495-driver/README" <<EOF
 vfs495-driver $VERSION: native libfprint driver for the Validity VFS495 fingerprint reader
 (138a:003f), built from $(git -C "$ROOT" describe --always --dirty 2>/dev/null || echo "an unknown revision").
 
+Setup:    vfs495-setup        (GUI: enroll up to all 10 fingers, preview a swipe)
 Enroll:   fprintd-enroll -f right-index-finger
 Test:     fprintd-verify
 Scores:   vfs495-scores ["7 days ago"]
@@ -110,9 +113,9 @@ cat >"$STAGE/DEBIAN/control" <<EOF
 Package: vfs495-driver
 Version: $VERSION
 Architecture: amd64
-Maintainer: Ahmad <ahmad.b1995@gmail.com>
+Maintainer: Muhammad Hamza Mushtaq <mhmdeveloperofficial@gmail.com>
 Installed-Size: $(du -sk --exclude=DEBIAN "$STAGE" | cut -f1)
-Depends: $SHLIBS, libfprint-2-tod1 (>= $TOD_MIN), fprintd, libpam-fprintd, python3
+Depends: $SHLIBS, libfprint-2-tod1 (>= $TOD_MIN), fprintd, libpam-fprintd, python3, python3-gi, gir1.2-gtk-4.0, gir1.2-fprint-2.0
 Conflicts: vfs495-fprint
 Section: misc
 Priority: optional
