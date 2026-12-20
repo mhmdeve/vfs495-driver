@@ -21,6 +21,7 @@ Usage:
   vfs495-setup --self-test  check the finger/status tables and exit
 """
 import math
+import os
 import sys
 
 # fprintd's ten named fingers: the maximum that can be enrolled per user.
@@ -807,97 +808,87 @@ def run_gui(demo=False):
             self._release(lambda: GLib.timeout_add(250, lambda: self._preview_start() or False))
 
         def _preview_start(self):
+            # Capture in a subprocess: libfprint allows one Context per process and
+            # re-opening its device hangs, and a stalled/crashed capture must never
+            # take the setup window down. The helper prints READY, then a header
+            # line "width height minutiae", then the raw greyscale bytes.
             try:
-                gi.require_version("FPrint", "2.0")
-                from gi.repository import FPrint
-            except (ImportError, ValueError) as exc:
-                self._fail(f"Preview needs libfprint bindings (gir1.2-fprint-2.0): {exc}")
-                self._set_busy(None)
-                return
-            # The context owns the USB context the device uses; it must outlive the
-            # async open/capture/close, or libusb submits transfers on freed memory
-            # (segfault in libusb_submit_transfer). Keep it until _preview_closed.
-            # A fresh context/device per preview: re-opening the same device object
-            # after close hangs on the second preview. Old contexts stay referenced
-            # for the app's lifetime so libusb never exits with devices still open.
-            ctx = FPrint.Context()
-            self._preview_ctxs = getattr(self, "_preview_ctxs", []) + [ctx]
-            self._preview_ctx = ctx
-            ctx.enumerate()
-            devices = [d for d in ctx.get_devices() if d.get_driver() == "vfs495"] or ctx.get_devices()
-            if not devices:
-                self._fail("No fingerprint reader found for preview.")
+                proc = Gio.Subprocess.new(
+                    [sys.executable, os.path.abspath(__file__), "--preview-capture"],
+                    Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE)
+            except GLib.Error as exc:
+                self._fail(f"Could not start preview capture: {exc.message}")
                 self._set_busy(None)
                 self._claim(lambda ok: None)
                 return
-            dev = devices[0]
-            self._preview_dev = dev
-            self._preview_cancel = Gio.Cancellable()
-            dev.open(self._preview_cancel, self._preview_opened, None)
+            self._preview_proc = proc
+            self._preview_dev = proc   # claim waits while this is set
+            stream = Gio.DataInputStream.new(proc.get_stdout_pipe())
+            stream.read_line_async(GLib.PRIORITY_DEFAULT, None, self._preview_ready, (proc, stream))
+            GLib.timeout_add_seconds(60, self._preview_watchdog, proc)
 
-        def _demo_preview(self):
-            img, w, h = synthetic_preview()
-            self._show_preview_image(img, w, h, "Demo image (simulated ridges, not a real print).")
-            return False
-
-        def _preview_opened(self, dev, result, _data):
+        def _preview_ready(self, stream, result, data):
+            proc, stream = data
             try:
-                dev.open_finish(result)
-            except GLib.Error as exc:
-                self._preview_dev = None
-                self._claim(lambda ok: None)   # resume the session claim
-                if self.busy == "preview":
-                    hint = ("Reinstall the driver package (it grants your session access "
-                            "to the reader), or replug the reader, then retry."
-                            if "access denied" in exc.message.lower() or "permission" in exc.message.lower()
-                            else "fprintd may be using it — wait a moment and retry.")
-                    self._fail(f"Could not open the reader for preview: {exc.message} ({hint})")
-                    self._set_busy(None)
+                line, _ = stream.read_line_finish(result)
+            except GLib.Error:
+                line = None
+            if line is None or line.decode(errors="replace").strip() != "READY":
+                self._preview_failed(proc, "the reader did not open")
                 return
             self._guide("Preview a swipe", "Swipe now, slowly and flat.")
-            dev.capture(True, self._preview_cancel, self._preview_captured, None)
-            # watchdog: a stalled capture must recover by itself, never hang the app
-            GLib.timeout_add_seconds(60, self._preview_watchdog, dev)
+            stream.read_line_async(GLib.PRIORITY_DEFAULT, None, self._preview_header, data)
 
-        def _preview_watchdog(self, dev):
-            if self.busy == "preview" and getattr(self, "_preview_dev", None) is dev:
-                self._guide("Preview timed out.", "The capture stalled; preview again and "
-                            "keep your finger off until Swipe now.")
-                if self._preview_cancel:
-                    self._preview_cancel.cancel()
-            return False
-
-        def _preview_captured(self, dev, result, _data):
+        def _preview_header(self, stream, result, data):
+            proc, stream = data
             try:
-                img = dev.capture_finish(result)
-            except GLib.Error as exc:
-                if self.busy == "preview":   # not a user cancel, which already said so
-                    self._guide("That swipe was not clear.", f"{exc.message} — preview again.")
-                    self.view.mode = "retry"
-                    self.view.shake = 1.0
-            else:
-                data = bytes(img.get_data())
-                try:
-                    minutiae = len(img.get_minutiae())
-                except Exception:
-                    minutiae = 0
-                self._show_preview_image(
-                    data, img.get_width(), img.get_height(),
-                    f"Your swipe as the sensor saw it ({img.get_width()}×{img.get_height()}"
-                    + (f", {minutiae} ridge points found" if minutiae else "") +
-                    "). Clear, centred ridges enroll and unlock best.")
+                line, _ = stream.read_line_finish(result)
+                width, height, minutiae = (int(x) for x in line.decode().split())
+            except Exception:
+                self._preview_failed(proc, "that swipe was not clear")
+                return
+            stream.read_bytes_async(width * height, GLib.PRIORITY_DEFAULT, None,
+                                    self._preview_bytes, (proc, width, height, minutiae))
+
+        def _preview_bytes(self, stream, result, data):
+            proc, width, height, minutiae = data
+            try:
+                gray = stream.read_bytes_finish(result).get_data()
+            except GLib.Error:
+                gray = b""
+            if len(gray) != width * height:
+                self._preview_failed(proc, "that swipe was not clear")
+                return
+            self._show_preview_image(
+                gray, width, height,
+                f"Your swipe as the sensor saw it ({width}×{height}"
+                + (f", {minutiae} ridge points found" if minutiae else "") +
+                "). Clear, centred ridges enroll and unlock best.")
+            self._preview_done(proc)
+
+        def _preview_failed(self, proc, what):
+            if self.busy == "preview":
+                self._guide("Preview did not finish.", f"{what.capitalize()} — preview again, "
+                            "keeping your finger off until Swipe now.")
+                self.view.mode = "retry"
+                self.view.shake = 1.0
+            self._preview_done(proc)
+
+        def _preview_done(self, proc):
+            if getattr(self, "_preview_proc", None) is proc:
+                self._preview_proc = None
+                self._preview_dev = None
             if self.busy == "preview":
                 self._set_busy(None)
-            dev.close(None, lambda d, r, _u: self._preview_closed(d, r), None)
+            proc.wait_async(None, lambda p, r: p.wait_finish(r))
+            GLib.timeout_add(400, lambda: self._claim(lambda ok: None) or False)
 
-        def _preview_closed(self, dev, result):
-            try:
-                dev.close_finish(result)
-            except GLib.Error:
-                pass
-            if self._preview_dev is dev:
-                self._preview_dev = None
-                self._claim(lambda ok: None)   # resume the session claim
+        def _preview_watchdog(self, proc):
+            if self.busy == "preview" and getattr(self, "_preview_proc", None) is proc:
+                self._guide("Preview timed out.", "The capture stalled; preview again and "
+                            "keep your finger off until Swipe now.")
+                proc.force_exit()
+            return False
 
         def _show_preview_image(self, gray, width, height, caption):
             rgb = bytearray(width * height * 3)
@@ -937,8 +928,8 @@ def run_gui(demo=False):
 
         def _cancel(self):
             self.queue = []
-            if self.busy == "preview" and getattr(self, "_preview_cancel", None) is not None:
-                self._preview_cancel.cancel()   # capture returns, device closes in its callback
+            if self.busy == "preview" and getattr(self, "_preview_proc", None) is not None:
+                self._preview_proc.force_exit()   # helper dies, claim resumes in its callback
             if self.demo:
                 self._set_busy(None)
                 self.view.reset()
@@ -972,7 +963,43 @@ def run_gui(demo=False):
     return app.run([sys.argv[0]])
 
 
+def preview_capture():
+    """One swipe via libfprint, for the GUI's preview subprocess. Stdout protocol:
+    READY line, "width height minutiae" line, then raw greyscale bytes."""
+    import gi
+    gi.require_version("FPrint", "2.0")
+    from gi.repository import FPrint
+    ctx = FPrint.Context()
+    ctx.enumerate()
+    devices = [d for d in ctx.get_devices() if d.get_driver() == "vfs495"] or ctx.get_devices()
+    if not devices:
+        print("no reader", file=sys.stderr)
+        return 1
+    dev = devices[0]
+    dev.open_sync(None)
+    try:
+        print("READY", flush=True)
+        img = dev.capture_sync(True, None)
+        try:
+            minutiae = len(img.get_minutiae())
+        except Exception:
+            minutiae = 0
+        sys.stdout.write(f"{img.get_width()} {img.get_height()} {minutiae}\n")
+        sys.stdout.flush()
+        sys.stdout.buffer.write(bytes(img.get_data()))
+        sys.stdout.buffer.flush()
+    finally:
+        dev.close_sync(None)
+    return 0
+
+
 def main(argv):
+    if "--preview-capture" in argv:
+        try:
+            return preview_capture()
+        except Exception as exc:   # reported to the GUI as a failed preview
+            print(exc, file=sys.stderr)
+            return 1
     if "--self-test" in argv:
         return self_test()
     return run_gui(demo="--demo" in argv)
