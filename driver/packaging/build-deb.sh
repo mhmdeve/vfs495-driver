@@ -73,6 +73,7 @@ cargo build --release --locked --manifest-path "$ROOT/driver/setup-rs/Cargo.toml
 	|| cargo build --release --locked --manifest-path "$ROOT/driver/setup-rs/Cargo.toml"
 install -D -m 0755 "$ROOT/driver/setup-rs/target/release/vfs495-setup-rs" "$STAGE/usr/bin/vfs495-setup"
 install -D -m 0644 "$PKG/vfs495-setup.desktop" "$STAGE/usr/share/applications/vfs495-setup.desktop"
+install -D -m 0644 "$PKG/vfs495-setup.svg" "$STAGE/usr/share/icons/hicolor/scalable/apps/vfs495-setup.svg"
 source_dir "$ROOT/driver/tools/check.py" "$STAGE/usr/bin/vfs495-check" 0755
 source_dir "$ROOT/driver/tools/diag.sh" "$STAGE/usr/bin/vfs495-diag" 0755
 install -D -m 0644 "$PKG/pam-config" "$STAGE/usr/share/pam-configs/vfs495-driver"
