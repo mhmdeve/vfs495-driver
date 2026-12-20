@@ -498,7 +498,12 @@ def run_gui(demo=False):
                 self.total_stages = int(stages)
             self._set_status(f"{name} — {self.total_stages} swipes per finger "
                              f"(first swipe checks the finger is not already enrolled).")
-            self._reload_enrolled()
+            # Take the reader from fprintd now and hold it for the whole setup
+            # session: login/lock-screen prompts cannot steal it between preview
+            # and enrollment, and every operation below starts from a known state.
+            # The claim does not open the USB device, so preview can still capture
+            # directly while the claim is held. Released when the window closes.
+            self._claim(lambda ok: self._reload_enrolled())
 
         def _device_proxy(self, path):
             return Gio.DBusProxy.new_for_bus_sync(
@@ -591,8 +596,7 @@ def run_gui(demo=False):
         def _next_in_queue(self):
             if not self.queue:
                 self._set_busy(None)
-                self._release()
-                self._reload_enrolled()
+                self._reload_enrolled()   # claim held for the session
                 return
             self.current_finger = self.queue.pop(0)
             self.stage = 0
@@ -628,7 +632,6 @@ def run_gui(demo=False):
                 self._fail(f"{what} could not start: {exc.message}.{hint}")
                 self.queue = []
                 self._set_busy(None)
-                self._release()
 
         def _demo_stage(self):
             if self.busy != "enroll":
@@ -731,7 +734,6 @@ def run_gui(demo=False):
                 self.device.call("VerifyStop", None, Gio.DBusCallFlags.NONE, 5000, None,
                                  lambda proxy, result: self._swallow(proxy, result))
             self._set_busy(None)
-            self._release()
             self._reload_enrolled()
 
         # -- delete ----------------------------------------------------------------
@@ -767,7 +769,6 @@ def run_gui(demo=False):
                         proxy.call_finish(result)
                     except GLib.Error as exc:
                         self._fail(f"Delete failed: {exc.message}")
-                    self._release()
                     do_delete()
 
                 self._call("DeleteEnrolledFinger", GLib.Variant("(s)", (name,)), done)
@@ -919,7 +920,6 @@ def run_gui(demo=False):
                 self.device.call("VerifyStop", None, Gio.DBusCallFlags.NONE, 5000, None,
                                  lambda proxy, result: self._swallow(proxy, result))
             self._set_busy(None)
-            self._release()
             self.view.reset()
             self._guide("Cancelled.", "Choose a finger to enroll.")
             self._reload_enrolled()
@@ -933,6 +933,7 @@ def run_gui(demo=False):
             self.preview_pixbuf = None      # the preview image is never kept
             if self.busy and not self.demo:
                 self._cancel()
+            self._release()                 # give the reader back to fprintd
             return False
 
     app = Gtk.Application(application_id="com.loopguy.vfs495.setup")

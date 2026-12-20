@@ -362,18 +362,23 @@ vfs495_crypto_key_exchange (Vfs495Crypto *c, const guint8 *sh, gsize sh_len, con
       g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_FAILED, "no ClientHello sent");
       return NULL;
     }
-  /* one handshake record holding exactly one ServerHello: 16 03 00 <len> 02 <len24> 03 00
-   * <32-byte random>. Anything else is not the sensor this protocol was recorded from, and
-   * silently truncating it would hash a different transcript than the sensor sent. */
+  /* One handshake record holding a ServerHello: 16 03 00 <len> 02 <len24> 03 00
+   * <32-byte random> [further fields]. The sensor's reply may carry fields after the
+   * random and bytes after the record; the Finished hash covers the record only, as
+   * recorded. What is refused is a reply that is not this shape at all. */
   if (sh_len < 43 || sh[0] != 0x16 || sh[1] != 0x03 || sh[2] != 0x00 ||
-      ((gsize) sh[3] << 8 | sh[4]) != sh_len - 5 || sh[5] != 0x02 ||
-      ((gsize) sh[6] << 16 | (gsize) sh[7] << 8 | sh[8]) != sh_len - 9 ||
+      ((gsize) sh[3] << 8 | sh[4]) < 38 || ((gsize) sh[3] << 8 | sh[4]) > sh_len - 5 ||
+      sh[5] != 0x02 ||
+      ((gsize) sh[6] << 16 | (gsize) sh[7] << 8 | sh[8]) != ((gsize) sh[3] << 8 | sh[4]) - 4 ||
       sh[9] != 0x03 || sh[10] != 0x00)
     {
-      g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_FAILED, "no ServerHello from sensor");
+      g_autofree char *hex = vfs495_hex_prefix (sh, sh_len, 16);
+
+      g_set_error (error, G_IO_ERROR, G_IO_ERROR_FAILED,
+                   "no ServerHello from sensor (%zu bytes: %s)", sh_len, hex);
       return NULL;
     }
-  sh_hs_len = sh_len - 5;
+  sh_hs_len = (gsize) sh[3] << 8 | sh[4];
   if (!rsa_encrypt (modulus_le, c->premaster, sizeof c->premaster, enc, error))
     return NULL;
   memcpy (cke_hs + 4, enc, RSA_LEN);
