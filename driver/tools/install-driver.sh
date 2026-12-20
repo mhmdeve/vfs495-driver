@@ -12,7 +12,8 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 [ "$(id -u)" = 0 ] || { echo "run with sudo" >&2; exit 1; }
 [ -n "${SUDO_USER:-}" ] || { echo "run with sudo from your own account (the build runs as you)" >&2; exit 1; }
 
-deb="$(sudo -u "$SUDO_USER" "$ROOT/driver/packaging/build-deb.sh" | sed -n 's/^built //p')"
+# via bash explicitly: build-deb.sh may lose its executable bit in some push routes
+deb="$(sudo -u "$SUDO_USER" bash "$ROOT/driver/packaging/build-deb.sh" | sed -n 's/^built //p')"
 [ -f "$deb" ] || { echo "package build failed" >&2; exit 1; }
 # a copy apt's unprivileged _apt user can read (captures/ is private)
 tmp="$(mktemp -d)"
