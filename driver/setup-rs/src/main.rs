@@ -209,6 +209,7 @@ mod ffi {
     #[link(name = "glib-2.0")]
     extern "C" {
         pub fn g_error_free(error: *mut GError);
+        pub fn g_main_context_iteration(context: *mut c_void, may_block: i32) -> i32;
     }
 }
 
@@ -226,6 +227,12 @@ fn preview_capture() -> i32 {
         // open/capture/close, and libfprint allows one Context per process —
         // which is why capture runs in this subprocess at all.
         ffi::fp_context_enumerate(ctx);
+        // Let USB enumeration settle: opening immediately can race the device
+        // address assignment (libusb sees /dev/bus/usb/001/000, no such device).
+        for _ in 0..50 {
+            ffi::g_main_context_iteration(ptr::null_mut(), 0);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         let devices = ffi::fp_context_get_devices(ctx);
         let mut chosen: *mut ffi::FpDevice = ptr::null_mut();
         let mut first: *mut ffi::FpDevice = ptr::null_mut();
@@ -250,9 +257,25 @@ fn preview_capture() -> i32 {
         }
 
         let mut error: *mut ffi::GError = ptr::null_mut();
-        if ffi::fp_device_open_sync(dev, ptr::null_mut(), &mut error) == 0 {
+        let mut opened = false;
+        for attempt in 0..6 {
+            if ffi::fp_device_open_sync(dev, ptr::null_mut(), &mut error) != 0 {
+                opened = true;
+                break;
+            }
+            if attempt < 5 {
+                if !error.is_null() {
+                    ffi::g_error_free(error);
+                    error = ptr::null_mut();
+                }
+                for _ in 0..30 {
+                    ffi::g_main_context_iteration(ptr::null_mut(), 0);
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+            }
+        }
+        if !opened {
             report_gerror(error, "could not open reader");
-            ffi::g_object_unref(ctx as *mut std::ffi::c_void);
             return 1;
         }
 
