@@ -403,7 +403,26 @@ def run_gui(demo=False):
                 wrap=True, justify=Gtk.Justification.CENTER)
             note.add_css_class("subtle")
             right.append(note)
+            credit = Gtk.Button(label="Developed by Muhammad Hamza Mushtaq (mhmdeve)")
+            credit.add_css_class("flat")
+            credit.add_css_class("subtle")
+            credit.connect("clicked", lambda *_: self._about())
+            right.append(credit)
             self.connect("close-request", self._on_close)
+
+        def _about(self):
+            dialog = Gtk.AboutDialog(
+                transient_for=self, modal=True,
+                program_name="Fingerprint Setup — VFS495",
+                version="0.8.0",
+                comments="Setup for the Validity VFS495 fingerprint reader: enroll all "
+                         "10 fingers with guided animation and swipe preview.",
+                authors=["Muhammad Hamza Mushtaq (mhmdeve)"],
+                website="https://github.com/mhmdeve/vfs495-driver",
+                website_label="github.com/mhmdeve/vfs495-driver",
+                license_type=Gtk.License.APACHE_2_0,
+                copyright="© Muhammad Hamza Mushtaq (mhmdeve)")
+            dialog.present()
 
         def _finger_card(self, name, label):
             card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
