@@ -488,6 +488,7 @@ struct App {
     stage: usize,
     queue: Vec<String>,
     claimed: bool,
+    claim_gen: u64,
     preview_proc: Option<gio::Subprocess>,
     view_state: Rc<RefCell<ViewState>>,
     // widgets
@@ -780,6 +781,7 @@ fn build_window(app: &gtk::Application, demo: bool) -> Shared {
         stage: 0,
         queue: Vec::new(),
         claimed: false,
+        claim_gen: 0,
         preview_proc: None,
         view_state,
         status,
@@ -1386,6 +1388,7 @@ fn preview(shared: &Shared) {
         if app.busy.is_some() {
             return;
         }
+        app.claim_gen += 1;
         app.set_busy(Some(Busy::Preview));
         app.show_animation();
         {
@@ -1416,7 +1419,9 @@ fn preview(shared: &Shared) {
     })));
 }
 
-fn preview_start(shared: &Shared) {
+fn preview_start(shared: &Shared) { preview_start_try(shared, 0) }
+
+fn preview_start_try(shared: &Shared, attempt: u32) {
     // Capture in a subprocess: libfprint allows one Context per process and
     // re-opening its device hangs, and a stalled/crashed capture must never
     // take the setup window down. The helper prints READY, then a header
@@ -1467,6 +1472,18 @@ fn preview_start(shared: &Shared) {
         let ready = stream.read_line_future(glib::Priority::DEFAULT).await;
         let ready_ok = matches!(&ready, Ok(line) if line.trim_ascii() == b"READY");
         if !ready_ok {
+            if attempt < 3 && s.borrow().busy == Some(Busy::Preview) {
+                // USB re-enumeration after the previous capture can race the
+                // open; a fresh helper process usually lands it.
+                s.borrow_mut().preview_proc = None;
+                let s2 = s.clone();
+                glib::timeout_add_local_once(Duration::from_millis(700), move || {
+                    if s2.borrow().busy == Some(Busy::Preview) {
+                        preview_start_try(&s2, attempt + 1);
+                    }
+                });
+                return;
+            }
             preview_failed(&s, &proc, "the reader did not open");
             return;
         }
@@ -1539,9 +1556,12 @@ fn preview_done(shared: &Shared, proc: &gio::Subprocess) {
     glib::spawn_future_local(async move {
         let _ = p.wait_future().await;
     });
+    let gen = shared.borrow().claim_gen;
     let s = shared.clone();
-    glib::timeout_add_local_once(Duration::from_millis(400), move || {
-        claim(&s, 0, Box::new(|_, _| {}));
+    glib::timeout_add_local_once(Duration::from_millis(1200), move || {
+        if s.borrow().claim_gen == gen && s.borrow().busy.is_none() {
+            claim(&s, 0, Box::new(|_, _| {}));
+        }
     });
 }
 
