@@ -287,7 +287,10 @@ fn preview_capture() -> i32 {
         if !close_error.is_null() {
             ffi::g_error_free(close_error);
         }
-        ffi::g_object_unref(ctx as *mut std::ffi::c_void);
+        // Deliberately leak the context and exit via process::exit in main:
+        // disposing context/device in the wrong order segfaults in
+        // libusb_unref_device after a successful capture (seen in Python).
+        let _ = ctx;
         result
     }
 }
@@ -1633,7 +1636,7 @@ fn on_close(shared: &Shared) {
 fn main() -> std::process::ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--preview-capture") {
-        return std::process::ExitCode::from(preview_capture() as u8);
+        std::process::exit(preview_capture());
     }
     if args.iter().any(|a| a == "--self-test") {
         return std::process::ExitCode::from(self_test() as u8);

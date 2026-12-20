@@ -1009,7 +1009,10 @@ def preview_capture():
         sys.stdout.buffer.flush()
     finally:
         dev.close_sync(None)
-    return 0
+    # Exit without interpreter teardown: disposing the libfprint context/device in
+    # GC order segfaults in libusb_unref_device after a successful capture.
+    sys.stdout.flush()
+    os._exit(0)
 
 
 def main(argv):
