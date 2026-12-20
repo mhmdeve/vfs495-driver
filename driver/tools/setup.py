@@ -901,7 +901,9 @@ def run_gui(demo=False):
             def reveal(step=0):
                 shown = max(1, int(height * (step + 1) / steps))
                 self.preview_picture.set_paintable(Gdk.Texture.new_for_pixbuf(pixbuf.new_subpixbuf(0, 0, width, shown)))
-                return step + 1 < steps and (GLib.timeout_add(28, reveal, step + 1) or False)
+                if step + 1 < steps:
+                    GLib.timeout_add(28, reveal, step + 1)
+                return False   # never repeat this source; the next step is scheduled above
 
             reveal()
             self._set_busy(None)
