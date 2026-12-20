@@ -54,6 +54,14 @@ read_descramble (const guint8 *p, guint16 table[VFS495_LINE_WIDTH])
   return TRUE;
 }
 
+/* where a phase sits in the file; the descramble table is written last although its
+ * phase number (5) is lower than close (6) */
+static int
+phase_rank (guint8 phase)
+{
+  return phase == VFS495_PHASE_DESCRAMBLE ? VFS495_PHASE_CLOSE + 1 : phase;
+}
+
 Vfs495Commands *
 vfs495_commands_parse (const guint8 *data, gsize len, const char *name, GError **error)
 {
@@ -84,15 +92,17 @@ vfs495_commands_parse (const guint8 *data, gsize len, const char *name, GError *
         goto bad;
       n = le32 (e + 8);
       key_offset = le16 (e + 2);
-      /* phases in file order (pre, hello, setup, rearm, arm, close, descramble), each entry
-       * bounded, no empty payload, only the one known flag, and a key field that fits */
-      if (len - pos - ENTRY_LEN < n || e[0] > VFS495_PHASE_CLOSE || (int) e[0] < last_phase ||
+      /* phases in file order (pre, hello, setup, rearm, arm, close, descramble -- note the
+       * descramble phase number is lower than close, so rank by file order, not by number),
+       * each entry bounded, no empty payload, only the one known flag, key field fits */
+      if (len - pos - ENTRY_LEN < n || e[0] > VFS495_PHASE_CLOSE ||
+          phase_rank (e[0]) < last_phase ||
           n == 0 || n > MAX_PAYLOAD || le32 (e + 4) > MAX_DATA_LEN ||
           (e[1] & ~VFS495_FLAG_FLASH_SIGNATURE) != 0 ||
           (key_offset != VFS495_NO_KEY && (gsize) key_offset + VFS495_KEY_FIELD_LEN > n) ||
           ((e[1] & VFS495_FLAG_FLASH_SIGNATURE) && n < 8 + 5 + 256))
         goto bad;
-      last_phase = e[0];
+      last_phase = phase_rank (e[0]);
       seen[e[0]]++;
       pos += ENTRY_LEN + n;
       if (e[0] == VFS495_PHASE_DESCRAMBLE)

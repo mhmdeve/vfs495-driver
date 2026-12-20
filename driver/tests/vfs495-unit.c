@@ -543,7 +543,8 @@ put_entry (GByteArray *b, guint8 phase, guint8 flags, guint16 key, guint32 data_
   g_byte_array_append (b, p, n);
 }
 
-/* a small command file: pre, hello, setup, arm and a descramble table (count may be wrong) */
+/* a small command file in the real file's order: pre, hello, setup, arm, close and the
+ * descramble table last (count may be wrong on purpose) */
 static GByteArray *
 command_file (guint32 count, const guint16 *table)
 {
@@ -562,6 +563,7 @@ command_file (guint32 count, const guint16 *table)
   put_entry (b, VFS495_PHASE_HELLO, 0, VFS495_NO_KEY, 0, hello, sizeof hello);
   put_entry (b, VFS495_PHASE_SETUP, 0, VFS495_NO_KEY, 0, setup, sizeof setup);
   put_entry (b, VFS495_PHASE_ARM, 0, 10, 0, arm, sizeof arm);
+  put_entry (b, VFS495_PHASE_CLOSE, 0, VFS495_NO_KEY, 0, setup, sizeof setup);
   put_entry (b, VFS495_PHASE_DESCRAMBLE, 0, VFS495_NO_KEY, 0, t, sizeof t);
   return b;
 }
@@ -576,10 +578,10 @@ test_commands_parse (void)
   const Vfs495Command *c;
 
   sim_descramble_table (table);
-  b = command_file (5, table);
+  b = command_file (6, table);
   cmds = vfs495_commands_parse (b->data, b->len, "test", &error);
   g_assert_no_error (error);
-  g_assert_cmpuint (cmds->commands->len, ==, 4);
+  g_assert_cmpuint (cmds->commands->len, ==, 5);
   c = g_ptr_array_index (cmds->commands, 0);
   g_assert_cmpint (c->phase, ==, VFS495_PHASE_PRE);
   g_assert_cmpuint (c->data_len, ==, 4096);
@@ -608,25 +610,25 @@ test_commands_malformed (void)
 
   sim_descramble_table (table);
   {
-    g_autoptr(GByteArray) b = command_file (5, table);
+    g_autoptr(GByteArray) b = command_file (6, table);
     b->data[0] = 'X';                                  /* not a command file */
     expect_bad (b);
   }
   {
-    g_autoptr(GByteArray) b = command_file (6, table);  /* more entries than the file has */
+    g_autoptr(GByteArray) b = command_file (7, table);  /* more entries than the file has */
     expect_bad (b);
   }
   {
-    g_autoptr(GByteArray) b = command_file (4, table);  /* no descramble table */
+    g_autoptr(GByteArray) b = command_file (5, table);  /* no descramble table */
     expect_bad (b);
   }
   {
-    g_autoptr(GByteArray) b = command_file (5, table);
+    g_autoptr(GByteArray) b = command_file (6, table);
     g_byte_array_set_size (b, b->len - 1);              /* truncated table */
     expect_bad (b);
   }
   {
-    g_autoptr(GByteArray) b = command_file (5, table);
+    g_autoptr(GByteArray) b = command_file (6, table);
     b->data[12] = 9;                                   /* unknown phase */
     expect_bad (b);
   }
@@ -634,34 +636,34 @@ test_commands_malformed (void)
     guint16 dup[VFS495_LINE_WIDTH];
     memcpy (dup, table, sizeof dup);
     dup[5] = dup[6];                                   /* not a permutation */
-    g_autoptr(GByteArray) b = command_file (5, dup);
+    g_autoptr(GByteArray) b = command_file (6, dup);
     expect_bad (b);
   }
   {
     guint16 big[VFS495_LINE_WIDTH];
     memcpy (big, table, sizeof big);
     big[0] = VFS495_LINE_WIDTH;                        /* outside the line */
-    g_autoptr(GByteArray) b = command_file (5, big);
+    g_autoptr(GByteArray) b = command_file (6, big);
     expect_bad (b);
   }
   {
-    g_autoptr(GByteArray) b = command_file (5, table);
+    g_autoptr(GByteArray) b = command_file (6, table);
     g_byte_array_append (b, (const guint8 *) "x", 1);  /* trailing garbage */
     expect_bad (b);
   }
   {
-    g_autoptr(GByteArray) b = command_file (5, table);
+    g_autoptr(GByteArray) b = command_file (6, table);
     b->data[13] = 0x02;                                /* unknown flag on the first entry */
     expect_bad (b);
   }
   {
-    g_autoptr(GByteArray) b = command_file (5, table);
+    g_autoptr(GByteArray) b = command_file (6, table);
     /* first entry payload length 0: the driver would read payload[0] of an empty command */
     b->data[12 + 8] = b->data[12 + 9] = b->data[12 + 10] = b->data[12 + 11] = 0;
     expect_bad (b);
   }
   {
-    g_autoptr(GByteArray) b = command_file (5, table);
+    g_autoptr(GByteArray) b = command_file (6, table);
     b->data[12 + 4] = 0xff;                            /* data_len far beyond any real block */
     b->data[12 + 5] = 0xff;
     b->data[12 + 6] = 0xff;
