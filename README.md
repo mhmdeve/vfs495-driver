@@ -44,7 +44,7 @@ sudo apt install git build-essential meson ninja-build pkg-config curl python3 \
 # plus Rust for the setup GUI: https://rustup.rs
 git clone https://github.com/mhmdeve/vfs495-driver.git
 cd vfs495-driver
-sudo driver/tools/install-driver.sh
+sudo bash driver/tools/install-driver.sh
 vfs495-setup
 ```
 
@@ -126,7 +126,7 @@ right index matched 4 of 4 verify swipes, and another finger matched 0 of 6. Wai
 finger re-arms every 50 s; cancelling and closing leave the sensor clean.
 
 **It is installed and in use** on the ZBook as the `vfs495-driver` package
-(`sudo driver/tools/install-driver.sh` builds and installs it). It replaced vfs495-fprint (HP's
+(`sudo bash driver/tools/install-driver.sh` builds and installs it). It replaced vfs495-fprint (HP's
 tool behind libfprint's virtual reader) and uses Ubuntu's own fingerprint login; fprintd
 enrolls, verifies, unlocks and survives suspend with it. `driver/tools/rollback-to-vfs495-fprint.sh`
 goes back to vfs495-fprint.
