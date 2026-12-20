@@ -795,7 +795,9 @@ def run_gui(demo=False):
             self._show_animation()
             self.view.reset()
             self.view.mode = "waiting"
-            self._guide("Opening the reader…", "Preview opens the sensor directly; this takes a few seconds.")
+            self._guide("Opening the reader…",
+                        "Keep your finger off the sensor until it says Swipe now — "
+                        "swiping during opening can stall the capture.")
             if self.demo:
                 GLib.timeout_add(1600, self._demo_preview)
                 return
@@ -854,6 +856,16 @@ def run_gui(demo=False):
                 return
             self._guide("Preview a swipe", "Swipe now, slowly and flat.")
             dev.capture(True, self._preview_cancel, self._preview_captured, None)
+            # watchdog: a stalled capture must recover by itself, never hang the app
+            GLib.timeout_add_seconds(60, self._preview_watchdog, dev)
+
+        def _preview_watchdog(self, dev):
+            if self.busy == "preview" and getattr(self, "_preview_dev", None) is dev:
+                self._guide("Preview timed out.", "The capture stalled; preview again and "
+                            "keep your finger off until Swipe now.")
+                if self._preview_cancel:
+                    self._preview_cancel.cancel()
+            return False
 
         def _preview_captured(self, dev, result, _data):
             try:
