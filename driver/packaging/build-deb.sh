@@ -115,7 +115,7 @@ Version: $VERSION
 Architecture: amd64
 Maintainer: Muhammad Hamza Mushtaq <mhmdeveloperofficial@gmail.com>
 Installed-Size: $(du -sk --exclude=DEBIAN "$STAGE" | cut -f1)
-Depends: $SHLIBS, libfprint-2-tod1 (>= $TOD_MIN), fprintd, libpam-fprintd, python3, python3-gi, gir1.2-gtk-4.0, gir1.2-fprint-2.0
+Depends: $SHLIBS, libfprint-2-tod1 (>= $TOD_MIN), fprintd, libpam-fprintd, python3, python3-gi, python3-gi-cairo, gir1.2-gtk-4.0, gir1.2-fprint-2.0
 Conflicts: vfs495-fprint
 Section: misc
 Priority: optional

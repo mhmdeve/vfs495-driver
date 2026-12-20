@@ -137,13 +137,18 @@ def run_gui(demo=False):
     try:
         import gi
 
-        gi.require_foreign("cairo")   # GTK4 draw functions hand us a cairo.Context
+        try:
+            gi.require_foreign("cairo")   # GTK4 draw functions hand us a cairo.Context
+            cairo_ok = True
+        except ImportError:
+            cairo_ok = False   # python3-gi-cairo missing: GUI works, animation does not
         gi.require_version("Gtk", "4.0")
         gi.require_version("Gdk", "4.0")
         from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk
     except (ImportError, ValueError) as exc:
         print(f"vfs495-setup needs GTK 4 Python bindings: {exc}\n"
-              "Install them with: sudo apt install python3-gi gir1.2-gtk-4.0 gir1.2-fprint-2.0",
+              "Install them with: sudo apt install python3-gi python3-gi-cairo "
+              "gir1.2-gtk-4.0 gir1.2-fprint-2.0",
               file=sys.stderr)
         return 1
 
@@ -253,6 +258,22 @@ def run_gui(demo=False):
                 cr.arc(w / 2, h * 0.46, w * 0.43, 0, 2 * math.pi)
                 cr.stroke()
 
+    class _NoAnimation(Gtk.Label):
+        """Stand-in with the FingerprintView interface when python3-gi-cairo is absent."""
+
+        def __init__(self, label):
+            super().__init__(label=label, justify=Gtk.Justification.CENTER)
+            self.set_size_request(210, 250)
+            self.mode = "idle"
+            self.fill = self.fill_target = self.shake = 0.0
+
+        def set_progress(self, done, total):
+            self.fill_target = done / total if total else 0.0
+
+        def reset(self):
+            self.mode = "idle"
+            self.fill = self.fill_target = 0.0
+
     class SetupWindow(Gtk.ApplicationWindow):
         def __init__(self, app):
             super().__init__(application=app, title="Fingerprint Setup — VFS495")
@@ -338,7 +359,12 @@ def run_gui(demo=False):
             right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
             right.set_hexpand(True)
             panes.append(right)
-            self.view = FingerprintView()
+            if cairo_ok:
+                self.view = FingerprintView()
+            else:
+                self.view = _NoAnimation(
+                    label="Animation unavailable — install python3-gi-cairo.\n"
+                          "Enrollment, preview and guidance still work.")
             self.view.set_halign(Gtk.Align.CENTER)
             right.append(self.view)
             self.preview_picture = Gtk.Picture()
