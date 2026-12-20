@@ -567,12 +567,19 @@ def run_gui(demo=False):
 
             self._call("Claim", GLib.Variant("(s)", (self.username,)), done)
 
-        def _release(self):
+        def _release(self, then=None):
             if self.demo or not self.claimed:
+                if then:
+                    then()
                 return
             self.claimed = False
-            self.device.call("Release", None, Gio.DBusCallFlags.NONE, 5000, None,
-                             lambda proxy, result: self._swallow(proxy, result))
+
+            def done(proxy, result):
+                self._swallow(proxy, result)
+                if then:
+                    then()
+
+            self.device.call("Release", None, Gio.DBusCallFlags.NONE, 5000, None, done)
 
         @staticmethod
         def _swallow(proxy, result):
@@ -792,6 +799,12 @@ def run_gui(demo=False):
             if self.demo:
                 GLib.timeout_add(1600, self._demo_preview)
                 return
+            # fprintd's claim holds the USB device open, so preview cannot open it
+            # directly while claimed. Release, capture, then re-claim in
+            # _preview_closed -- the session claim resumes by itself.
+            self._release(lambda: GLib.timeout_add(300, lambda: self._preview_start() or False))
+
+        def _preview_start(self):
             try:
                 gi.require_version("FPrint", "2.0")
                 from gi.repository import FPrint
@@ -802,14 +815,14 @@ def run_gui(demo=False):
             # The context owns the USB context the device uses; it must outlive the
             # async open/capture/close, or libusb submits transfers on freed memory
             # (segfault in libusb_submit_transfer). Keep it until _preview_closed.
-            ctx = FPrint.Context()
+            ctx = getattr(self, "_preview_ctx", None) or FPrint.Context()
             self._preview_ctx = ctx
             ctx.enumerate()
             devices = [d for d in ctx.get_devices() if d.get_driver() == "vfs495"] or ctx.get_devices()
             if not devices:
-                self._preview_ctx = None
                 self._fail("No fingerprint reader found for preview.")
                 self._set_busy(None)
+                self._claim(lambda ok: None)
                 return
             dev = devices[0]
             self._preview_dev = dev
@@ -826,7 +839,7 @@ def run_gui(demo=False):
                 dev.open_finish(result)
             except GLib.Error as exc:
                 self._preview_dev = None
-                self._preview_ctx = None
+                self._claim(lambda ok: None)   # resume the session claim
                 if self.busy == "preview":
                     hint = ("Reinstall the driver package (it grants your session access "
                             "to the reader), or replug the reader, then retry."
@@ -868,7 +881,7 @@ def run_gui(demo=False):
                 pass
             if self._preview_dev is dev:
                 self._preview_dev = None
-                self._preview_ctx = None   # now the USB context may go
+                self._claim(lambda ok: None)   # resume the session claim
 
         def _show_preview_image(self, gray, width, height, caption):
             rgb = bytearray(width * height * 3)
