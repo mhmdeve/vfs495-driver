@@ -67,6 +67,7 @@ source_dir() { sed "s|@SOURCE_DIR@|$ROOT|g" "$1" >"$2"; chmod "$3" "$2"; }
 install -d "$STAGE/usr/bin" "$STAGE/etc/vfs495-driver"
 install -D -m 0755 "$ROOT/driver/tools/scores.sh" "$STAGE/usr/bin/vfs495-scores"
 # setup GUI in Rust (gtk4-rs): single binary, no Python/gi dependency chain.
+export PATH="$HOME/.cargo/bin:$PATH"
 command -v cargo >/dev/null || { echo "cargo not found: install Rust (https://rustup.rs) to build the setup GUI" >&2; exit 1; }
 cargo build --release --locked --manifest-path "$ROOT/driver/setup-rs/Cargo.toml" >/dev/null 2>&1 \
 	|| cargo build --release --locked --manifest-path "$ROOT/driver/setup-rs/Cargo.toml"
