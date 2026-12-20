@@ -802,7 +802,7 @@ def run_gui(demo=False):
             # fprintd's claim holds the USB device open, so preview cannot open it
             # directly while claimed. Release, capture, then re-claim in
             # _preview_closed -- the session claim resumes by itself.
-            self._release(lambda: GLib.timeout_add(300, lambda: self._preview_start() or False))
+            self._release(lambda: GLib.timeout_add(800, lambda: self._preview_start() or False))
 
         def _preview_start(self):
             try:
@@ -815,7 +815,11 @@ def run_gui(demo=False):
             # The context owns the USB context the device uses; it must outlive the
             # async open/capture/close, or libusb submits transfers on freed memory
             # (segfault in libusb_submit_transfer). Keep it until _preview_closed.
-            ctx = getattr(self, "_preview_ctx", None) or FPrint.Context()
+            # A fresh context/device per preview: re-opening the same device object
+            # after close hangs on the second preview. Old contexts stay referenced
+            # for the app's lifetime so libusb never exits with devices still open.
+            ctx = FPrint.Context()
+            self._preview_ctxs = getattr(self, "_preview_ctxs", []) + [ctx]
             self._preview_ctx = ctx
             ctx.enumerate()
             devices = [d for d in ctx.get_devices() if d.get_driver() == "vfs495"] or ctx.get_devices()
