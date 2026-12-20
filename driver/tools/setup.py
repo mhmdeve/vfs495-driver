@@ -795,14 +795,14 @@ def run_gui(demo=False):
             self._show_animation()
             self.view.reset()
             self.view.mode = "waiting"
-            self._guide("Preview a swipe", "Swipe one finger — you will see the image the sensor captured.")
+            self._guide("Opening the reader…", "Preview opens the sensor directly; this takes a few seconds.")
             if self.demo:
                 GLib.timeout_add(1600, self._demo_preview)
                 return
             # fprintd's claim holds the USB device open, so preview cannot open it
             # directly while claimed. Release, capture, then re-claim in
             # _preview_closed -- the session claim resumes by itself.
-            self._release(lambda: GLib.timeout_add(800, lambda: self._preview_start() or False))
+            self._release(lambda: GLib.timeout_add(250, lambda: self._preview_start() or False))
 
         def _preview_start(self):
             try:
