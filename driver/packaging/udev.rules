@@ -2,4 +2,10 @@
 # device (see vfs495-driver-replug.service). try-restart: nothing happens at boot, when
 # fprintd is not running yet. A port reset by the driver does not re-enumerate, so normal
 # setups do not trigger this.
+#
+# The uaccess tag gives the locally logged-in user access to the reader, which
+# vfs495-setup's swipe preview needs: it captures one swipe through libfprint directly
+# to show the image. Enrollment and login still go through fprintd (root, polkit-checked);
+# the tag only lets the session user talk to the sensor, like a scanner or camera.
+ACTION=="add|change", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="138a", ATTR{idProduct}=="003f", TAG+="uaccess"
 ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="138a", ATTR{idProduct}=="003f", RUN+="/usr/bin/systemctl --no-block start vfs495-driver-replug.service"

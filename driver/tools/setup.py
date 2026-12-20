@@ -821,8 +821,11 @@ def run_gui(demo=False):
             except GLib.Error as exc:
                 self._preview_dev = None
                 if self.busy == "preview":
-                    self._fail(f"Could not open the reader for preview: {exc.message} "
-                               "(fprintd may be using it — wait a moment and retry.)")
+                    hint = ("Reinstall the driver package (it grants your session access "
+                            "to the reader), or replug the reader, then retry."
+                            if "access denied" in exc.message.lower() or "permission" in exc.message.lower()
+                            else "fprintd may be using it — wait a moment and retry.")
+                    self._fail(f"Could not open the reader for preview: {exc.message} ({hint})")
                     self._set_busy(None)
                 return
             self._guide("Preview a swipe", "Swipe now, slowly and flat.")

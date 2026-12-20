@@ -44,7 +44,9 @@ tests unlock. While you enroll, an animated fingerprint fills in swipe by swipe 
 swipes per finger, plus fprintd's duplicate check) with guidance for each swipe — centre,
 edges, tip, slower — like a phone's setup. **Preview a swipe** captures one swipe directly
 through libfprint and shows the real image the sensor saw, so you can judge your swipe
-technique; the preview image exists only in memory, is never saved, and is cleared when you
+technique (the package's udev rule grants the locally logged-in user access to the reader
+for this, like a scanner; enrollment and login still go through fprintd); the preview
+image exists only in memory, is never saved, and is cleared when you
 leave the preview. Enrollment itself goes through fprintd, so prints are stored exactly where
 login, the lock screen and sudo look. From the command line the same maximum setup is
 `fprintd-enroll -f <finger>` for each of the ten finger names, and `fprintd-list "$USER"`
