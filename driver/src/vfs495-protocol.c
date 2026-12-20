@@ -369,7 +369,10 @@ vfs495_crypto_key_exchange (Vfs495Crypto *c, const guint8 *sh, gsize sh_len, con
   if (sh_len < 43 || sh[0] != 0x16 || sh[1] != 0x03 || sh[2] != 0x00 ||
       ((gsize) sh[3] << 8 | sh[4]) < 38 || ((gsize) sh[3] << 8 | sh[4]) > sh_len - 5 ||
       sh[5] != 0x02 ||
-      ((gsize) sh[6] << 16 | (gsize) sh[7] << 8 | sh[8]) != ((gsize) sh[3] << 8 | sh[4]) - 4 ||
+      /* the sensor's handshake length is smaller than the record payload (seen live:
+       * record 53, handshake 45); the hash covers the record, as recorded */
+      ((gsize) sh[6] << 16 | (gsize) sh[7] << 8 | sh[8]) < 34 ||
+      ((gsize) sh[6] << 16 | (gsize) sh[7] << 8 | sh[8]) > ((gsize) sh[3] << 8 | sh[4]) - 4 ||
       sh[9] != 0x03 || sh[10] != 0x00)
     {
       g_autofree char *hex = vfs495_hex_prefix (sh, sh_len, 16);

@@ -833,7 +833,7 @@ test_crypto_handshake (void)
 {
   guint8 modulus[VFS495_RSA_LEN], premaster[VFS495_RSA_LEN], master[48], keyblock[136], fin[36];
   /* with fields after the random and trailing bytes after the record, as the sensor sends */
-  guint8 server_hello[5 + 42 + 2] = { 0x16, 0x03, 0x00, 0, 42, 0x02, 0, 0, 38, 0x03, 0x00 };
+  guint8 server_hello[5 + 53] = { 0x16, 0x03, 0x00, 0, 53, 0x02, 0, 0, 45, 0x03, 0x00 };
   g_autoptr(GBytes) tpl = hello_template ();
   g_autoptr(GByteArray) hello = NULL;
   g_autoptr(GByteArray) flight = NULL;
@@ -869,7 +869,7 @@ test_crypto_handshake (void)
 
   vfs495_crypto_derive (&sensor, premaster, client_random, server_hello + 11, master, keyblock);
   g_byte_array_append (hs, hello->data + 3 + 5, hello->len - 3 - 5);
-  g_byte_array_append (hs, server_hello + 5, 42);   /* the record only, not the trailing bytes */
+  g_byte_array_append (hs, server_hello + 5, 53);   /* the whole record, as recorded */
   g_byte_array_append (hs, cke - 4, 4 + VFS495_RSA_LEN);
   vfs495_crypto_finished (master, hs->data, hs->len, fin);
   {
