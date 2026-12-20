@@ -60,7 +60,7 @@ derived from HP's download: build it yourself and do not redistribute the `.deb`
 
 ### Setting up fingerprints (maximum: all 10 fingers)
 
-`vfs495-setup` is the setup GUI (Rust/gtk4-rs, `driver/setup-rs/`; the Python version ships as `vfs495-setup-py` fallback) (also in your applications as **Fingerprint Setup**). fprintd
+`vfs495-setup` is the setup GUI (Rust/gtk4-rs, `driver/setup-rs/`) (also in your applications as **Fingerprint Setup**). fprintd
 knows ten named fingers — left and right thumb, index, middle, ring and little — and that is
 the maximum that can be enrolled per user: one print per finger, and any enrolled finger
 unlocks. The GUI shows all ten, enrolls one or all remaining fingers in a row, deletes, and

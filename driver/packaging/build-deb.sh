@@ -67,12 +67,10 @@ source_dir() { sed "s|@SOURCE_DIR@|$ROOT|g" "$1" >"$2"; chmod "$3" "$2"; }
 install -d "$STAGE/usr/bin" "$STAGE/etc/vfs495-driver"
 install -D -m 0755 "$ROOT/driver/tools/scores.sh" "$STAGE/usr/bin/vfs495-scores"
 # setup GUI in Rust (gtk4-rs): single binary, no Python/gi dependency chain.
-# The Python version ships as vfs495-setup-py fallback until the Rust one is proven.
 command -v cargo >/dev/null || { echo "cargo not found: install Rust (https://rustup.rs) to build the setup GUI" >&2; exit 1; }
 cargo build --release --locked --manifest-path "$ROOT/driver/setup-rs/Cargo.toml" >/dev/null 2>&1 \
 	|| cargo build --release --locked --manifest-path "$ROOT/driver/setup-rs/Cargo.toml"
 install -D -m 0755 "$ROOT/driver/setup-rs/target/release/vfs495-setup-rs" "$STAGE/usr/bin/vfs495-setup"
-install -D -m 0755 "$ROOT/driver/tools/setup.py" "$STAGE/usr/bin/vfs495-setup-py"
 install -D -m 0644 "$PKG/vfs495-setup.desktop" "$STAGE/usr/share/applications/vfs495-setup.desktop"
 source_dir "$ROOT/driver/tools/check.py" "$STAGE/usr/bin/vfs495-check" 0755
 source_dir "$ROOT/driver/tools/diag.sh" "$STAGE/usr/bin/vfs495-diag" 0755
