@@ -37,7 +37,9 @@
 #define VFS495_SWIPE_QUIET_START_MS  300
 #define VFS495_SWIPE_QUIET_MS        80
 #define VFS495_SWIPE_START_BYTES     (50 * 272)
-#define VFS495_SWIPE_LIMIT_MS    10000
+/* hard cap on one swipe's collection: a real swipe is 1-2 s; when finger-off is missed
+ * this bounds the wait (was 10 s, which made enrollment feel hung) */
+#define VFS495_SWIPE_LIMIT_MS     4000
 
 /*
  * Swipe streams have no length header and may end on a 64-byte packet boundary with no
