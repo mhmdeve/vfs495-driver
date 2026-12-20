@@ -414,7 +414,7 @@ def run_gui(demo=False):
             dialog = Gtk.AboutDialog(
                 transient_for=self, modal=True,
                 program_name="Fingerprint Setup — VFS495",
-                version="0.8.0",
+                version="0.9.0",
                 comments="Setup for the Validity VFS495 fingerprint reader: enroll all "
                          "10 fingers with guided animation and swipe preview.",
                 authors=["Muhammad Hamza Mushtaq (mhmdeve)"],

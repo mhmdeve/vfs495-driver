@@ -9,6 +9,28 @@ Builds on the reverse engineering in
 [saifulmd0/vfs495-linux](https://github.com/saifulmd0/vfs495-linux) (MIT). The research
 scripts expect it as a sibling clone at `../vfs495-linux`; the driver does not.
 
+Developed by **Muhammad Hamza Mushtaq** ([mhmdeve](https://github.com/mhmdeve)).
+Changes per release are in [CHANGELOG.md](CHANGELOG.md).
+
+![Fingerprint Setup in demo mode: all 10 fingers, guided enrollment](docs/screenshots/setup-demo.png)
+
+*Fingerprint Setup (`vfs495-setup --demo`, simulated reader — no real fingerprint).
+Preview shows the image your sensor captured, in memory only, never saved:*
+
+<img src="docs/screenshots/preview-demo.png" alt="Synthetic demo fingerprint preview" width="200">
+
+*Synthetic demo print, not a real fingerprint.*
+
+## Highlights
+
+- **Maximum fingerprints:** all 10 fingers fprintd knows, guided phone-style enrollment
+  with animated fill and per-swipe tips, enroll-all, delete, test unlock.
+- **See your swipe:** preview captures one swipe and shows the exact image the sensor saw.
+- **Fast:** enrollment results land as soon as your finger leaves; no draining waits.
+- **Native:** a libfprint TOD module — your distribution's fprintd, login, lock screen
+  and sudo work unchanged. No HP code runs; command data is extracted at build time from
+  HP's own download (build the package yourself; do not redistribute the `.deb`).
+
 ## Install
 
 Check that you have the reader: `lsusb | grep 138a:003f`. Tested on Ubuntu 25.10 and 26.04
