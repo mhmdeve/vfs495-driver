@@ -420,7 +420,7 @@ def run_gui(demo=False):
                 authors=["Muhammad Hamza Mushtaq (mhmdeve)"],
                 website="https://github.com/mhmdeve/vfs495-driver",
                 website_label="github.com/mhmdeve/vfs495-driver",
-                license_type=Gtk.License.APACHE_2_0,
+                license_type=Gtk.License.LGPL_2_1,
                 copyright="© Muhammad Hamza Mushtaq (mhmdeve)")
             dialog.present()
 
