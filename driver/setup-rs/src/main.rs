@@ -488,6 +488,9 @@ struct App {
     stage: usize,
     queue: Vec<String>,
     claimed: bool,
+    // A Claim D-Bus call is in flight: claimed is still false, but fprintd is
+    // about to open the reader, so a preview must not open it directly yet.
+    claim_pending: bool,
     claim_gen: u64,
     preview_proc: Option<gio::Subprocess>,
     view_state: Rc<RefCell<ViewState>>,
@@ -781,6 +784,7 @@ fn build_window(app: &gtk::Application, demo: bool) -> Shared {
         stage: 0,
         queue: Vec::new(),
         claimed: false,
+        claim_pending: false,
         claim_gen: 0,
         preview_proc: None,
         view_state,
@@ -1000,6 +1004,24 @@ fn claim(shared: &Shared, attempt: u32, then: ClaimDone) {
             then(shared, true);
             return;
         }
+        if app.claim_pending {
+            // Another Claim is already in flight (e.g. the re-claim after a
+            // preview). Wait for it to settle instead of issuing a second
+            // Claim, which fprintd would refuse as already open.
+            drop(app);
+            if attempt < 50 {
+                let s = shared.clone();
+                let mut then = Some(then);
+                glib::timeout_add_local_once(Duration::from_millis(300), move || {
+                    if let Some(then) = then.take() {
+                        claim(&s, attempt + 1, then);
+                    }
+                });
+            } else {
+                then(shared, false);
+            }
+            return;
+        }
         if app.preview_proc.is_some() {
             // A preview still holds the reader directly; fprintd cannot open it
             // until that closes. Wait for the close instead of failing the claim.
@@ -1021,8 +1043,10 @@ fn claim(shared: &Shared, attempt: u32, then: ClaimDone) {
         }
     }
     let username = shared.borrow().username.clone();
+    shared.borrow_mut().claim_pending = true;
     let mut then = Some(then);
     call_device(shared, "Claim", Some((username,).to_variant()), 30000, move |s, result| {
+        s.borrow_mut().claim_pending = false;
         let then = then.take().expect("claim callback once");
         match result {
             Ok(_) => {
@@ -1046,6 +1070,22 @@ fn claim(shared: &Shared, attempt: u32, then: ClaimDone) {
 }
 
 fn release(shared: &Shared, then: Option<Box<dyn FnOnce(&Shared)>>) {
+    release_wait(shared, then, 0)
+}
+
+fn release_wait(shared: &Shared, then: Option<Box<dyn FnOnce(&Shared)>>, attempt: u32) {
+    // A Claim still in flight means claimed is false but fprintd is about to
+    // open the reader. Starting a preview now races that open: the helper
+    // and fprintd fight over the USB device and the preview stalls on
+    // "Opening the reader…". Wait for the claim to settle, then release it.
+    if shared.borrow().claim_pending && attempt < 100 {
+        let s = shared.clone();
+        let mut then = then;
+        glib::timeout_add_local_once(Duration::from_millis(300), move || {
+            release_wait(&s, then.take(), attempt + 1);
+        });
+        return;
+    }
     {
         let mut app = shared.borrow_mut();
         if app.demo || !app.claimed {
