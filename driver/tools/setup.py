@@ -137,6 +137,7 @@ def run_gui(demo=False):
     try:
         import gi
 
+        gi.require_foreign("cairo")   # GTK4 draw functions hand us a cairo.Context
         gi.require_version("Gtk", "4.0")
         gi.require_version("Gdk", "4.0")
         from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk
@@ -160,7 +161,7 @@ def run_gui(demo=False):
 
         def __init__(self):
             super().__init__()
-            self.set_size_request(240, 300)
+            self.set_size_request(210, 250)
             self.set_draw_func(self._draw)
             self.mode = "idle"          # idle | waiting | success | retry
             self.fill = 0.0             # 0..1 of the print filled in
@@ -255,7 +256,7 @@ def run_gui(demo=False):
     class SetupWindow(Gtk.ApplicationWindow):
         def __init__(self, app):
             super().__init__(application=app, title="Fingerprint Setup — VFS495")
-            self.set_default_size(980, 640)
+            self.set_default_size(1020, 620)
             self.demo = demo
             self.username = GLib.get_user_name()
             self.device = None          # Gio.DBusProxy for the fprintd device
@@ -279,9 +280,9 @@ def run_gui(demo=False):
         def _build_ui(self):
             css = Gtk.CssProvider()
             css_text = """
-                .card { border: 1px solid alpha(currentColor, 0.18); border-radius: 14px; padding: 10px; }
+                .card { border: 1px solid alpha(currentColor, 0.18); border-radius: 12px; padding: 7px; }
                 .card-enrolled { border-color: rgba(41,184,97,0.65); }
-                .guidance { font-size: 19px; font-weight: 600; }
+                .guidance { font-size: 17px; font-weight: 600; }
                 .subtle { opacity: 0.72; }
                 .chip { border-radius: 999px; padding: 2px 10px; font-size: 12px; }
             """
@@ -341,7 +342,7 @@ def run_gui(demo=False):
             self.view.set_halign(Gtk.Align.CENTER)
             right.append(self.view)
             self.preview_picture = Gtk.Picture()
-            self.preview_picture.set_size_request(200, 300)
+            self.preview_picture.set_size_request(180, 250)
             self.preview_picture.set_halign(Gtk.Align.CENTER)
             self.preview_picture.set_visible(False)
             right.append(self.preview_picture)
@@ -504,9 +505,19 @@ def run_gui(demo=False):
 
             self._call("ListEnrolledFingers", GLib.Variant("(s)", (self.username,)), done)
 
-        def _claim(self, then):
+        def _claim(self, then, attempt=0):
             if self.demo or self.claimed:
                 then(True)
+                return
+            if getattr(self, "_preview_dev", None) is not None:
+                # A preview still holds the reader directly; fprintd cannot open it
+                # until that closes. Wait for the close instead of failing the claim.
+                self._guide("Reader is finishing the preview…", "One moment.")
+                if attempt < 20:
+                    GLib.timeout_add(400, lambda: self._claim(then, attempt + 1) or False)
+                else:
+                    self._fail("The preview did not release the reader. Close and reopen setup.")
+                    then(False)
                 return
 
             def done(proxy, result):
@@ -515,6 +526,11 @@ def run_gui(demo=False):
                     self.claimed = True
                     then(True)
                 except GLib.Error as exc:
+                    if "already open" in exc.message.lower() and attempt < 8:
+                        # fprintd/PAM may still be finishing another operation.
+                        self._guide("Reader is busy…", "Waiting for it to free up.")
+                        GLib.timeout_add(700, lambda: self._claim(then, attempt + 1) or False)
+                        return
                     self._fail(f"Could not claim the reader: {exc.message}")
                     then(False)
 
@@ -566,9 +582,16 @@ def run_gui(demo=False):
             if self.demo:
                 GLib.timeout_add(1400, self._demo_stage)
                 return
-            self._claim(lambda ok: ok and self._call(
-                "EnrollStart", GLib.Variant("(s)", (self.current_finger,)),
-                lambda proxy, result: self._started(proxy, result, "Enroll")))
+            def claimed(ok):
+                if not ok:
+                    self.queue = []
+                    self._set_busy(None)
+                    self.view.reset()
+                    return
+                self._call("EnrollStart", GLib.Variant("(s)", (self.current_finger,)),
+                           lambda proxy, result: self._started(proxy, result, "Enroll"))
+
+            self._claim(claimed)
 
         def _started(self, proxy, result, what):
             try:
@@ -653,9 +676,15 @@ def run_gui(demo=False):
             if self.demo:
                 GLib.timeout_add(1600, lambda: self._verify_status("verify-match", True) or False)
                 return
-            self._claim(lambda ok: ok and self._call(
-                "VerifyStart", GLib.Variant("(s)", ("any",)),
-                lambda proxy, result: self._started(proxy, result, "Verify")))
+            def claimed(ok):
+                if not ok:
+                    self._set_busy(None)
+                    self.view.reset()
+                    return
+                self._call("VerifyStart", GLib.Variant("(s)", ("any",)),
+                           lambda proxy, result: self._started(proxy, result, "Verify"))
+
+            self._claim(claimed)
 
         def _verify_status(self, status, done):
             if status == "verify-match":
@@ -752,7 +781,8 @@ def run_gui(demo=False):
                 return
             dev = devices[0]
             self._preview_dev = dev
-            dev.open(None, self._preview_opened, None)
+            self._preview_cancel = Gio.Cancellable()
+            dev.open(self._preview_cancel, self._preview_opened, None)
 
         def _demo_preview(self):
             img, w, h = synthetic_preview()
@@ -763,20 +793,23 @@ def run_gui(demo=False):
             try:
                 dev.open_finish(result)
             except GLib.Error as exc:
-                self._fail(f"Could not open the reader for preview: {exc.message} "
-                           "(fprintd may be using it — wait a moment and retry.)")
-                self._set_busy(None)
+                self._preview_dev = None
+                if self.busy == "preview":
+                    self._fail(f"Could not open the reader for preview: {exc.message} "
+                               "(fprintd may be using it — wait a moment and retry.)")
+                    self._set_busy(None)
                 return
             self._guide("Preview a swipe", "Swipe now, slowly and flat.")
-            dev.capture(True, None, self._preview_captured, None)
+            dev.capture(True, self._preview_cancel, self._preview_captured, None)
 
         def _preview_captured(self, dev, result, _data):
             try:
                 img = dev.capture_finish(result)
             except GLib.Error as exc:
-                self._guide("That swipe was not clear.", f"{exc.message} — preview again.")
-                self.view.mode = "retry"
-                self.view.shake = 1.0
+                if self.busy == "preview":   # not a user cancel, which already said so
+                    self._guide("That swipe was not clear.", f"{exc.message} — preview again.")
+                    self.view.mode = "retry"
+                    self.view.shake = 1.0
             else:
                 data = bytes(img.get_data())
                 try:
@@ -788,15 +821,17 @@ def run_gui(demo=False):
                     f"Your swipe as the sensor saw it ({img.get_width()}×{img.get_height()}"
                     + (f", {minutiae} ridge points found" if minutiae else "") +
                     "). Clear, centred ridges enroll and unlock best.")
-            dev.close(None, lambda d, r, _u: self._swallow_close(d, r), None)
-            self._set_busy(None)
+            if self.busy == "preview":
+                self._set_busy(None)
+            dev.close(None, lambda d, r, _u: self._preview_closed(d, r), None)
 
-        @staticmethod
-        def _swallow_close(dev, result):
+        def _preview_closed(self, dev, result):
             try:
                 dev.close_finish(result)
             except GLib.Error:
                 pass
+            if self._preview_dev is dev:
+                self._preview_dev = None
 
         def _show_preview_image(self, gray, width, height, caption):
             rgb = bytearray(width * height * 3)
@@ -834,6 +869,8 @@ def run_gui(demo=False):
 
         def _cancel(self):
             self.queue = []
+            if self.busy == "preview" and getattr(self, "_preview_cancel", None) is not None:
+                self._preview_cancel.cancel()   # capture returns, device closes in its callback
             if self.demo:
                 self._set_busy(None)
                 self.view.reset()
