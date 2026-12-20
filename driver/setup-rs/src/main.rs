@@ -961,7 +961,7 @@ fn call_device(shared: &Shared, method: &'static str, params: Option<glib::Varia
     let s = shared.clone();
     glib::spawn_future_local(async move {
         let result = device
-            .call_future(method, params.as_ref(), gio::DBusCallFlags::NONE, timeout_ms)
+            .call_future(method, params.as_ref(), gio::DBusCallFlags::ALLOW_INTERACTIVE_AUTHORIZATION, timeout_ms)
             .await;
         done(&s, result);
     });
