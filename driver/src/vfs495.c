@@ -1132,7 +1132,10 @@ capture_handler (FpiSsm *ssm, FpDevice *dev)
         }
       /* A short read is not the end of a swipe: the sensor flushes a short packet whenever it
        * pauses. The swipe has ended when the endpoint stays quiet (see VFS495_SWIPE_QUIET_MS). */
-      if (self->read_error ||
+      /* Once the early result is delivered the rest of the stream is blank lines:
+       * abort now instead of draining to the swipe limit before the next stage
+       * can arm (that drain was seconds between enrollment swipes). */
+      if (self->early_delivered || self->read_error ||
           now - self->last_data >= (gint64) 1000 * (self->stream->len < VFS495_SWIPE_START_BYTES ?
                                                     VFS495_SWIPE_QUIET_START_MS : VFS495_SWIPE_QUIET_MS) ||
           now - self->finger_time >= (gint64) VFS495_SWIPE_LIMIT_MS * 1000)
