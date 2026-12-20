@@ -6,10 +6,8 @@
 # to a public GitHub Release.
 name: Debian package
 
+# Manual only: never run on tag push (maintainer starts it by hand).
 on:
-  push:
-    tags:
-      - "v*"
   workflow_dispatch:
 
 permissions:
