@@ -46,8 +46,8 @@ command -v cargo >/dev/null || { echo "cargo not found: install Rust (https://ru
 
 # a clean release build for generic x86-64 (no -march=native)
 rm -rf "$BUILD" "$STAGE"
-meson setup "$BUILD" "$ROOT/driver" -Dnative=false -Dbuildtype=release >/dev/null 2>&1
-ninja -C "$BUILD" >/dev/null 2>&1 || { ninja -C "$BUILD"; exit 1; }
+meson setup "$BUILD" "$ROOT/driver" -Dnative=false -Dbuildtype=release >&2
+ninja -C "$BUILD" >&2
 VERSION="$(meson introspect --projectinfo "$BUILD" | sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' | head -n1)"
 TOD_DIR="$(pkg-config --variable=tod_driversdir libfprint-2-tod-1)"
 MODULE="$STAGE$TOD_DIR/libfprint-tod-vfs495.so"
@@ -71,8 +71,7 @@ source_dir() { sed "s|@SOURCE_DIR@|$ROOT|g" "$1" >"$2"; chmod "$3" "$2"; }
 install -d "$STAGE/usr/bin" "$STAGE/etc/vfs495-driver"
 install -D -m 0755 "$ROOT/driver/tools/scores.sh" "$STAGE/usr/bin/vfs495-scores"
 # setup GUI in Rust (gtk4-rs): single binary, no Python/gi dependency chain.
-cargo build --release --locked --manifest-path "$ROOT/driver/setup-rs/Cargo.toml" >/dev/null 2>&1 \
-	|| cargo build --release --locked --manifest-path "$ROOT/driver/setup-rs/Cargo.toml"
+cargo build --release --locked --manifest-path "$ROOT/driver/setup-rs/Cargo.toml" >&2
 install -D -m 0755 "$ROOT/driver/setup-rs/target/release/vfs495-setup-rs" "$STAGE/usr/bin/vfs495-setup"
 install -D -m 0644 "$PKG/vfs495-setup.desktop" "$STAGE/usr/share/applications/vfs495-setup.desktop"
 install -D -m 0644 "$PKG/vfs495-setup.svg" "$STAGE/usr/share/icons/hicolor/scalable/apps/vfs495-setup.svg"

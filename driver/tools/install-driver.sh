@@ -22,8 +22,12 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 
 progress "Building driver package (meson + Rust GUI)…"
 # via bash explicitly: build-deb.sh may lose its executable bit in some push routes
-deb="$(sudo -u "$SUDO_USER" bash "$ROOT/driver/packaging/build-deb.sh" | sed -n 's/^built //p')"
-[ -f "$deb" ] || { echo "package build failed" >&2; exit 1; }
+if ! deb="$(sudo -u "$SUDO_USER" bash "$ROOT/driver/packaging/build-deb.sh" | sed -n 's/^built //p')" || [ ! -f "$deb" ]; then
+	echo "========================================" >&2
+	echo "  FAILED: package build failed" >&2
+	echo "========================================" >&2
+	exit 1
+fi
 progress "Package built: $(basename "$deb")"
 # a copy apt's unprivileged _apt user can read (captures/ is private)
 tmp="$(mktemp -d)"
@@ -32,4 +36,8 @@ chmod 0755 "$tmp"
 install -m 0644 "$deb" "$tmp/"
 progress "Installing package…"
 apt-get install -y --reinstall "$tmp/$(basename "$deb")"
-progress "Installed $(basename "$deb") — run vfs495-setup"
+progress "Installed $(basename "$deb")"
+echo "========================================"
+echo "  SUCCESS: vfs495-driver installed"
+echo "  Run: vfs495-setup"
+echo "========================================"
