@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="google-site-verification" content="mY1mxQEhsD9g_GnkVQV5qqVfZLjMDccphpcSY_7o-KU">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>vfs495-driver — by Muhammad Hamza Mushtaq (mhmdeve)</title>
+<meta name="description" content="Native Linux driver for the Validity VFS495 fingerprint reader (HP EliteBook, ProBook and ZBook) as a libfprint TOD module, so fprintd, GNOME settings, login, lock screen and sudo all work. Includes a Rust setup GUI for enrollment.">
+<style>
+  :root{--bg:#0d1117;--card:#161b22;--border:#30363d;--text:#e6edf3;--muted:#9aa7b4;--accent:#2dd4bf;--accent2:#38bdf8}
+  *{box-sizing:border-box}
+  body{margin:0;font-family:-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;background:var(--bg);color:var(--text);line-height:1.6}
+  .wrap{max-width:900px;margin:0 auto;padding:56px 20px 64px}
+  header{text-align:center}
+  h1{font-size:2.2rem;margin:0 0 8px}
+  .tagline{color:var(--muted);max-width:640px;margin:0 auto}
+  .links{margin:24px 0 8px;display:flex;gap:10px;justify-content:center;flex-wrap:wrap}
+  .btn{display:inline-block;padding:10px 18px;border-radius:8px;background:var(--accent);color:#06251f;font-weight:600;text-decoration:none}
+  .btn.ghost{background:transparent;color:var(--accent);border:1px solid var(--accent)}
+  code{background:#21262d;padding:2px 7px;border-radius:6px}
+  h2{font-size:1.35rem;margin:42px 0 14px;border-bottom:1px solid var(--border);padding-bottom:8px}
+  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(255px,1fr));gap:14px}
+  .card{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:16px}
+  .card h3{margin:0 0 6px;font-size:1.02rem}
+  .card p{color:var(--muted);margin:0;font-size:.94rem}
+  a{color:var(--accent2)}
+  footer{margin-top:52px;text-align:center;color:var(--muted);font-size:.9rem;border-top:1px solid var(--border);padding-top:20px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>vfs495-driver</h1>
+    <p class="tagline">Native Linux driver for the Validity VFS495 fingerprint reader (HP EliteBook, ProBook and ZBook) as a libfprint TOD module, so fprintd, GNOME settings, login, lock screen and sudo all work. Includes a Rust setup GUI for enrollment.</p>
+    <div class="links">
+      <a class="btn" href="https://github.com/mhmdeve/vfs495-driver/releases">Download</a>
+      <a class="btn ghost" href="https://github.com/mhmdeve/vfs495-driver">GitHub</a>
+      <a class="btn ghost" href="https://mhmdeve.github.io/">More projects</a>
+    </div>
+    <p><code>sudo bash driver/tools/install-driver.sh</code></p>
+  </header>
+  <h2>Highlights</h2>
+  <div class="grid"><div class="card"><h3>Works with your system</h3><p>Plugs into the distribution's own libfprint — no custom stack, fingerprint unlock works everywhere fprintd does.</p></div><div class="card"><h3>Setup GUI</h3><p>Rust GTK app: enroll all 10 fingers, delete, test unlock, live swipe progress and sensor preview.</p></div><div class="card"><h3>Reverse engineered</h3><p>Built from protocol analysis of the 138a:003f swipe sensor found in 2013–2015 HP laptops.</p></div></div>
+  <footer>
+    Developed by Muhammad Hamza Mushtaq (mhmdeve) · Open source<br>
+    <a href="https://mhmdeve.github.io/">mhmdeve.github.io</a>
+  </footer>
+</div>
+</body>
+</html>
