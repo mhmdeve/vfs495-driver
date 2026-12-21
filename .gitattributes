@@ -1,0 +1,3 @@
+# research/ is upstream reverse-engineering reference material, not the driver.
+research/** linguist-vendored
+docs/** linguist-documentation
