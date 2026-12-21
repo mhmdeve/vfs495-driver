@@ -1706,7 +1706,7 @@ fn apply_pam_settings(shared: &Shared, timeout: u32, tries: u32) {
         "sed -i 's/max-tries=[0-9]*/max-tries={tries}/; s/timeout=[0-9]*/timeout={timeout}/' \
          /usr/share/pam-configs/vfs495-driver && \
          pam-auth-update --package --enable vfs495-driver && \
-         sed -i 's/max-tries=[0-9]*/max-tries={tries}/; s/timeout=[0-9]*/timeout={timeout}/' /etc/pam.d/sudo"
+         sed -i 's/max-tries=[0-9]*/max-tries={tries}/; s/timeout=[0-9]*/timeout={timeout}/' /etc/pam.d/sudo /etc/pam.d/kde-fingerprint"
     );
     let proc = gio::Subprocess::newv(
         &["pkexec".as_ref(), "sh".as_ref(), "-c".as_ref(), script.as_str().as_ref()],
