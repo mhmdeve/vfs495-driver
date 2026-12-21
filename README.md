@@ -7,6 +7,14 @@ the lock screen and sudo all work with it. Note: KDE's SDDM does not show a
 fingerprint prompt at boot login (the lock screen does) — select your user, press Enter
 with an empty password, then swipe; the reader is listening even though nothing is shown.
 
+KDE/KWallet note: fingerprint login gives KWallet no password to unlock with, so it
+asks once after boot (password/PIN login unlocks it silently). If sudo also asks for a
+password after a matching swipe, that is `pam_kwallet5` in the shared auth stack —
+give `/etc/pam.d/sudo` its own fingerprint+password stack without kwallet, and make
+`/etc/pam.d/kde` password-only (the lock screen already runs `kde-fingerprint` in
+parallel; fingerprint in both stacks makes PIN entry fail until timeouts).
+Swipe timeout/tries are configurable in `vfs495-setup` (default 15s, 3 tries).
+
 Builds on the reverse engineering in
 [saifulmd0/vfs495-linux](https://github.com/saifulmd0/vfs495-linux) (MIT). The research
 scripts expect it as a sibling clone at `../vfs495-linux`; the driver does not.
