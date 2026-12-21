@@ -13,6 +13,9 @@ password after a matching swipe, that is `pam_kwallet5` in the shared auth stack
 give `/etc/pam.d/sudo` its own fingerprint+password stack without kwallet, and make
 `/etc/pam.d/kde` password-only (the lock screen already runs `kde-fingerprint` in
 parallel; fingerprint in both stacks makes PIN entry fail until timeouts).
+For SDDM boot login, give `/etc/pam.d/sddm` its own password-first stack
+(`pam_unix.so try_first_pass`, then `pam_fprintd.so`) so PIN login is instant
+and empty Enter + swipe still works.
 Swipe timeout/tries are configurable in `vfs495-setup` (default 15s, 3 tries).
 
 Builds on the reverse engineering in
