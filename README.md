@@ -38,9 +38,9 @@ Check that you have the reader: `lsusb | grep 138a:003f`. Tested on Ubuntu 25.10
 TOD support.
 
 ```bash
-sudo apt install git build-essential meson ninja-build pkg-config curl python3 \
+sudo apt install git build-essential meson ninja-build pkg-config curl \
   libfprint-2-tod-dev libfprint-2-dev libgusb-dev libssl-dev libglib2.0-dev \
-  libgtk-4-dev fprintd libpam-fprintd
+  libgtk-4-dev zlib1g-dev liblzma-dev fprintd libpam-fprintd
 # plus Rust (1.77 or newer) for the driver and the setup GUI: https://rustup.rs
 git clone https://github.com/mhmdeve/vfs495-driver.git
 cd vfs495-driver
@@ -421,8 +421,9 @@ as parts: 290 bytes of literals (command bytes, TLV headers, flash-read paramete
 ClientHello frame, the finger-detection constants of the arming command and the 57-byte
 finger-detection setup), zero runs, byte ranges of HP's `validity-sensor` (the configuration
 programs), and patches by id, version, size and hash in HP's patch table.
-`driver/recipe/build-commands.py` builds the command file from `sp84530.tar` (MD5-checked), the
-RPM in it or the program (SHA-256-checked), reading the RPM and cpio archive in pure Python.
+`build/driver/build-commands` (Rust, `driver/tool-rs/src/bin/build-commands.rs`) builds the
+command file from `sp84530.tar` (MD5-checked), the RPM in it or the program (SHA-256-checked),
+reading the tar, RPM and cpio archive itself.
 
 Signed patches are stored with their flash label and HP's RSA signature; the driver sends the
 cached-HMAC form or the RSA-signed patch (finding 23). The per-session parts (ClientHello
@@ -597,14 +598,16 @@ may matter across temperature or sensor units.
 - `research/hpdata/` maps the command data onto HP's package and derives the recipe;
   `live-test.sh` and `nopoll-test.sh` are the sensor tests behind findings 22 and 23.
 - `driver/recipe/` builds the driver's command file from HP's download: the recipe,
-  `build-commands.py` and `hp_package.py` (reads SoftPaq sp84530, finds HP's patch table).
+  the recipe; the Rust `build-commands` tool reads SoftPaq sp84530 and finds HP's patch table.
 - `driver/` is the Rust code for the libfprint driver, built with meson driving cargo
   (`meson setup build/driver driver && ninja -C build/driver`; `-Dnative=true` tunes for the
   build machine, which makes no measurable difference). `driver/core-rs/` is the shared core
   (stitcher, session crypto, command file, stream decoder, diagnostics, blocking session);
-  `driver/tool-rs/` is `vfs495-tool`; `driver/tod-rs/` is the TOD module. The crates have no
-  dependencies: GLib/GIO, GUsb, libfprint's TOD API and libcrypto are called through FFI, so
-  cargo builds offline. `driver/tools/make-commands.py` writes the command file the
+  `driver/tool-rs/` holds `vfs495-tool` and the other tools (`vfs495-check`, `fp-test`,
+  `build-commands`, `make-commands`, `make-corpus`, `make-vectors`, `umockdev-capture`);
+  `driver/tod-rs/` is the TOD module. The crates have no dependencies: GLib/GIO, GUsb,
+  libfprint, libcrypto, zlib and liblzma are called through FFI, so cargo builds offline.
+  `build/driver/make-commands` writes the command file the
   driver loads from a decrypted recording (it stays in `captures/`). `vfs495-tool capture
   captures/vfs495-commands.bin OUT 5 45` captures five swipes; `vfs495-tool assemble` stitches
   saved scan lines. The stitcher matches `assemble.py` to within one grey level.
@@ -612,7 +615,7 @@ may matter across temperature or sensor units.
   exporting exactly the TOD entry points (`fpi_tod_shared_driver_get_type`,
   `g_module_check_init`).
   It reads the command file from `/usr/lib/vfs495-driver/commands.bin` (`$VFS495_COMMANDS`
-  overrides). `driver/tools/fp-test.py` runs it through libfprint without installing it
+  overrides). `build/driver/fp-test` runs it through libfprint without installing it
   (`list`, `open`, `capture`, `enroll`, `verify`). Driver design notes:
   - it resets the USB port on open (finding 16) and on recovery;
   - four data reads stay pending from arming until after the abort (finding 19); a swipe ends
@@ -629,7 +632,7 @@ may matter across temperature or sensor units.
   command data built from HP's download (it is HP-derived, so the package must not be
   redistributed); `driver/tools/install-driver.sh`
   builds and installs it. The package has fprintd log match results, which `vfs495-scores
-  [SINCE]` (`driver/tools/scores.sh`) summarises; `vfs495-check` (`driver/tools/check.py`)
+  [SINCE]` (`driver/tools/scores.sh`) summarises; `vfs495-check` (Rust)
   reports whether libfprint loads the driver.
 - `driver/core-rs/tests/unit.rs` and `tests/common/sim.rs` are the tests without recorded
   data ("Tests"); `driver/tests/umockdev/` records and replays capture sessions.
@@ -641,7 +644,7 @@ may matter across temperature or sensor units.
   recorded one, and the stitcher's verdict and image for 57 saved scans.
   `driver/tests/golden.txt` holds the expected verdicts, sizes and hashes; after an intended
   change, `build/driver/vfs495-test --update driver/tests/golden.txt captures` updates it.
-  `driver/tests/make-vectors.py` extracts the session vectors from recordings.
+  `build/driver/make-vectors` extracts the session vectors from recordings.
 - `driver/fuzz/` documents the fuzz targets for every parser of untrusted bytes (the command
   file, the record layer and handshake reply, signed patches against a flash block, swipe
   frames and the incremental decoder with finger-off detection, the stitcher), implemented as

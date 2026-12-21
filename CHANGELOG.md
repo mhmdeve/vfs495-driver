@@ -6,6 +6,12 @@ All notable changes to vfs495-driver. Versions follow the package version in
 ## Unreleased
 
 ### Changed
+- **No Python left in the driver.** `vfs495-check`, `fp-test`,
+  `build-commands` (with the SoftPaq/RPM/cpio reader), `make-commands`,
+  `make-corpus`, `make-vectors` and the umockdev capture helper are Rust
+  binaries in `driver/tool-rs/`, with the same CLI, output and exit
+  codes; the package no longer depends on python3. Building the command
+  file needs zlib/liblzma development libraries for the FFI.
 - **The driver is Rust now.** The whole C driver was ported: the core
   (stitcher, session crypto, command file, stream decoder, diagnostics,
   blocking session) in `driver/core-rs/`, the TOD module in

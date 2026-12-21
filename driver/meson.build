@@ -2,10 +2,10 @@ project('vfs495-driver',
   version: '0.9.0',
   default_options: ['buildtype=release'])
 
-# The driver, tool, tests and fuzz replayers are all Rust (core-rs/,
+# The driver, tools, tests and fuzz replayers are all Rust (core-rs/,
 # tod-rs/, tool-rs/); meson only drives cargo and installs the module.
-# No C is compiled. The crates have no dependencies (GLib/GIO, GUsb,
-# libfprint's TOD API and libcrypto are called through FFI), so cargo
+# No C or Python is compiled or run. The crates have no dependencies
+# (GLib/GIO, GUsb, libfprint, libcrypto, zlib and liblzma are FFI), so cargo
 # builds offline, into the build directory. The pkg-config dependencies
 # below locate the TOD drivers directory, the library search paths and
 # the libfprint version.
@@ -64,6 +64,7 @@ cargo_build = '''
   export VFS495_VERSION="@0@"
   export VFS495_HAVE_RETRY_TOO_FAST="@1@"
   export VFS495_NO_Z_DEFS="@2@"
+  export VFS495_SOURCE_DIR="$(dirname "@5@")"
   if [ -n "@3@" ]; then
     RUSTFLAGS="${RUSTFLAGS:-} @3@" "@4@" build --release --offline --manifest-path "$manifest" $extra
   else
@@ -74,7 +75,8 @@ cargo_build = '''
     shift 2
   done
 '''.format(meson.project_version(), retry_too_fast, no_z_defs,
-           rustflags, cargo.full_path())
+           rustflags, cargo.full_path(),
+           meson.project_source_root())
 
 # The libfprint driver, loaded by libfprint's TOD loader from
 # libfprint_tod.get_variable('tod_driversdir') (or $FP_TOD_DRIVERS_DIR).
@@ -99,17 +101,29 @@ module = custom_target('fprint-tod-vfs495',
   install: true,
   install_dir: libfprint_tod.get_variable(pkgconfig: 'tod_driversdir'))
 
+tool_bins = ['vfs495-tool', 'vfs495-check', 'fp-test', 'build-commands',
+             'make-commands', 'make-corpus', 'make-vectors',
+             'umockdev-capture']
 tool = custom_target('vfs495-tool',
   input: core_sources + files(
     'tool-rs/Cargo.toml', 'tool-rs/Cargo.lock', 'tool-rs/build.rs',
-    'tool-rs/src/main.rs'),
-  output: 'vfs495-tool',
+    'tool-rs/src/main.rs', 'tool-rs/src/bin/vfs495-check.rs',
+    'tool-rs/src/bin/fp-test.rs', 'tool-rs/src/bin/build-commands.rs',
+    'tool-rs/src/bin/make-commands.rs', 'tool-rs/src/bin/make-corpus.rs',
+    'tool-rs/src/bin/make-vectors.rs', 'tool-rs/src/bin/umockdev-capture.rs'),
+  output: tool_bins,
   build_by_default: true,
   command: [sh, '-c', cargo_build, 'vfs495-tool-rs',
     meson.current_source_dir() / 'tool-rs' / 'Cargo.toml',
-    '@OUTDIR@' / 'tool-rs-target', '',
-    '@OUTDIR@' / 'tool-rs-target' / 'release' / 'vfs495-tool',
-    '@OUTPUT@'])
+    '@OUTDIR@' / 'tool-rs-target', '--bins',
+    '@OUTDIR@' / 'tool-rs-target' / 'release' / 'vfs495-tool', '@OUTPUT0@',
+    '@OUTDIR@' / 'tool-rs-target' / 'release' / 'vfs495-check', '@OUTPUT1@',
+    '@OUTDIR@' / 'tool-rs-target' / 'release' / 'fp-test', '@OUTPUT2@',
+    '@OUTDIR@' / 'tool-rs-target' / 'release' / 'build-commands', '@OUTPUT3@',
+    '@OUTDIR@' / 'tool-rs-target' / 'release' / 'make-commands', '@OUTPUT4@',
+    '@OUTDIR@' / 'tool-rs-target' / 'release' / 'make-corpus', '@OUTPUT5@',
+    '@OUTDIR@' / 'tool-rs-target' / 'release' / 'make-vectors', '@OUTPUT6@',
+    '@OUTDIR@' / 'tool-rs-target' / 'release' / 'umockdev-capture', '@OUTPUT7@'])
 
 # The regression harness and the fuzz corpus replayers are core-rs
 # binaries (src/bin/).
@@ -160,7 +174,7 @@ test('regression', sh,
 # The whole driver inside libfprint, replayed from USB recordings made
 # with tests/umockdev/record.sh (private: they hold a fingerprint scan);
 # skipped without them. Not in sanitizer builds, whose module cannot load
-# into an uninstrumented Python.
+# uninstrumented.
 if get_option('b_sanitize') == 'none'
   test('umockdev', find_program('tests/umockdev/replay.sh'),
     args: [meson.current_build_dir(),

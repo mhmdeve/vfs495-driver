@@ -11,7 +11,7 @@ file. These targets feed those parsers arbitrary input:
   fuzz-frames     the swipe frame parser                        (core-rs/src/image.rs)
   fuzz-assemble   the stitcher and swipe verdict                (core-rs/src/assemble.rs)
 
-Seeds come from private captures (make-corpus.py writes captures/fuzz/TARGET). Every input a
+Seeds come from private captures (build/driver/make-corpus writes captures/fuzz/TARGET). Every input a
 fuzzer finds that crashed something belongs in that corpus after the fix, so the regression
 run keeps testing it.
 

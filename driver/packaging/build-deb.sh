@@ -35,7 +35,7 @@ done
 if [ -z "$HP_TAR" ]; then
 	HP_TAR="$HP_CACHE/sp84530.tar"
 	mkdir -p "$HP_CACHE"
-	url="$(python3 -c "import sys; sys.path.insert(0, '$ROOT/driver/recipe'); import hp_package; print(hp_package.SOFTPAQ_URL)")"
+	url="https://ftp.hp.com/pub/softpaq/sp84501-85000/sp84530.tar"
 	echo "downloading HP's driver package (about 3 MB) from $url" >&2
 	curl -fsSL -o "$HP_TAR.part" "$url" && mv "$HP_TAR.part" "$HP_TAR"
 fi
@@ -48,14 +48,14 @@ command -v cargo >/dev/null || { echo "cargo not found: install Rust (https://ru
 rm -rf "$BUILD" "$STAGE"
 meson setup "$BUILD" "$ROOT/driver" -Dnative=false -Dbuildtype=release >/dev/null 2>&1
 ninja -C "$BUILD" >/dev/null 2>&1 || { ninja -C "$BUILD"; exit 1; }
-VERSION="$(meson introspect --projectinfo "$BUILD" | python3 -c 'import json, sys; print(json.load(sys.stdin)["version"])')"
+VERSION="$(meson introspect --projectinfo "$BUILD" | sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' | head -n1)"
 TOD_DIR="$(pkg-config --variable=tod_driversdir libfprint-2-tod-1)"
 MODULE="$STAGE$TOD_DIR/libfprint-tod-vfs495.so"
 
 install -D -m 0644 "$BUILD/libfprint-tod-vfs495.so" "$MODULE"
 strip --strip-unneeded "$MODULE"
 install -d "$STAGE/usr/lib/vfs495-driver"
-python3 "$ROOT/driver/recipe/build-commands.py" "$HP_TAR" "$STAGE/usr/lib/vfs495-driver/commands.bin" >/dev/null
+"$BUILD/build-commands" "$HP_TAR" "$STAGE/usr/lib/vfs495-driver/commands.bin" >/dev/null
 chmod 0644 "$STAGE/usr/lib/vfs495-driver/commands.bin"
 # fprintd's drop-in: logging for vfs495-scores, and fprintd kept running instead of exiting
 # after 30 s idle, so unlocking does not wait about 0.3 s for it to start (fprintd only opens
@@ -76,7 +76,7 @@ cargo build --release --locked --manifest-path "$ROOT/driver/setup-rs/Cargo.toml
 install -D -m 0755 "$ROOT/driver/setup-rs/target/release/vfs495-setup-rs" "$STAGE/usr/bin/vfs495-setup"
 install -D -m 0644 "$PKG/vfs495-setup.desktop" "$STAGE/usr/share/applications/vfs495-setup.desktop"
 install -D -m 0644 "$PKG/vfs495-setup.svg" "$STAGE/usr/share/icons/hicolor/scalable/apps/vfs495-setup.svg"
-source_dir "$ROOT/driver/tools/check.py" "$STAGE/usr/bin/vfs495-check" 0755
+install -D -m 0755 "$BUILD/vfs495-check" "$STAGE/usr/bin/vfs495-check"
 source_dir "$ROOT/driver/tools/diag.sh" "$STAGE/usr/bin/vfs495-diag" 0755
 install -D -m 0644 "$PKG/pam-config" "$STAGE/usr/share/pam-configs/vfs495-driver"
 install -D -m 0644 "$PKG/tmpfiles.conf" "$STAGE/usr/lib/tmpfiles.d/vfs495-driver.conf"
@@ -112,7 +112,7 @@ gzip -9n -c "$ROOT/README.md" >"$STAGE/usr/share/doc/vfs495-driver/project-READM
 
 # library dependencies, as Debian computes them
 SHLIBS="$(cd "$(mktemp -d)" && mkdir debian && printf 'Source: vfs495-driver\n\nPackage: vfs495-driver\nArchitecture: amd64\n' >debian/control &&
-	dpkg-shlibdeps -O -e"$MODULE" 2>/dev/null | sed -n 's/^shlibs:Depends=//p')"
+	dpkg-shlibdeps -O -e"$MODULE" -e"$STAGE/usr/bin/vfs495-check" -e"$STAGE/usr/bin/vfs495-setup" 2>/dev/null | sed -n 's/^shlibs:Depends=//p')"
 [ -n "$SHLIBS" ] || { echo "dpkg-shlibdeps found no dependencies" >&2; exit 1; }
 
 find "$STAGE" -type d -exec chmod 0755 {} +
@@ -123,7 +123,7 @@ Version: $VERSION
 Architecture: amd64
 Maintainer: Muhammad Hamza Mushtaq <mhmdeveloperofficial@gmail.com>
 Installed-Size: $(du -sk --exclude=DEBIAN "$STAGE" | cut -f1)
-Depends: $SHLIBS, libfprint-2-tod1 (>= $TOD_MIN), fprintd, libpam-fprintd, python3, libgtk-4-1
+Depends: $SHLIBS, libfprint-2-tod1 (>= $TOD_MIN), fprintd, libpam-fprintd, libgtk-4-1
 Conflicts: vfs495-fprint
 Section: misc
 Priority: optional

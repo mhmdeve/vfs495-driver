@@ -36,7 +36,7 @@ install -d -m 0700 "$OUT"
 umockdev-record "$DEV" >"$OUT/device"
 echo "Swipe your finger once, normally, when the reader is ready (about a second)."
 FP_DEVICE_EMULATION=1 FP_TOD_DRIVERS_DIR="$B" FP_DRIVERS_ALLOWLIST=vfs495 G_MESSAGES_DEBUG=all \
-	umockdev-record -i "$DEV=$OUT/capture.ioctl" -- python3 "$HERE/capture.py" "$OUT/capture.pgm" \
+	umockdev-record -i "$DEV=$OUT/capture.ioctl" -- "$B/umockdev-capture" "$OUT/capture.pgm" \
 	2>"$OUT/record.log"
 grep -E "captured|swipe of" "$OUT/record.log" || true
 if [ -n "${SUDO_USER:-}" ]; then

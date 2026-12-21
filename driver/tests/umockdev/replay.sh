@@ -23,7 +23,7 @@ for ioctl in "${runs[@]}"; do
 	out="$(mktemp --suffix=.pgm)"
 	FP_DEVICE_EMULATION=1 FP_TOD_DRIVERS_DIR="$B" FP_DRIVERS_ALLOWLIST=vfs495 VFS495_COMMANDS="$COMMANDS" \
 		G_MESSAGES_DEBUG=all umockdev-run -d "$dir/device" -i "/dev/$node=$ioctl" -- \
-		python3 "$HERE/capture.py" "$out" >"$out.log" 2>&1
+		"$B/umockdev-capture" "$out" >"$out.log" 2>&1
 	if cmp -s "$out" "$dir/capture.pgm"; then
 		echo "ok   $(basename "$dir")"
 	else

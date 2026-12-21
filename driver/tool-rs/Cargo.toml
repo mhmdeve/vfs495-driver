@@ -18,3 +18,31 @@ opt-level = 3
 panic = "abort"
 lto = "fat"
 codegen-units = 1
+
+[[bin]]
+name = "make-corpus"
+path = "src/bin/make-corpus.rs"
+
+[[bin]]
+name = "make-vectors"
+path = "src/bin/make-vectors.rs"
+
+[[bin]]
+name = "vfs495-check"
+path = "src/bin/vfs495-check.rs"
+
+[[bin]]
+name = "fp-test"
+path = "src/bin/fp-test.rs"
+
+[[bin]]
+name = "umockdev-capture"
+path = "src/bin/umockdev-capture.rs"
+
+[[bin]]
+name = "build-commands"
+path = "src/bin/build-commands.rs"
+
+[[bin]]
+name = "make-commands"
+path = "src/bin/make-commands.rs"
