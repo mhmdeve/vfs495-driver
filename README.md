@@ -104,11 +104,9 @@ LGPL-2.1-or-later, like libfprint (`LICENSE`). See `NOTICE` for the MIT-licensed
 
 ## Status
 
-**Open code captures from the sensor end to end, with no HP code involved.** The open client
-(`research/session/vfs495.py`) reads the sensor's key from its flash, completes the secure
+**Open code captures from the sensor end to end, with no HP code involved.** The open client reads the sensor's key from its flash, completes the secure
 session, configures the sensor, arms finger detection with an image key it chooses itself,
-polls for the finger, decrypts and decodes the swipe, and aborts cleanly
-(`research/session/capture.py`). Five consecutive swipes in one session all produced full,
+polls for the finger, decrypts and decodes the swipe, and aborts cleanly. Five consecutive swipes in one session all produced full,
 clear prints of the same finger. Setup takes 6.7 s once; re-arming between swipes 0.65 s.
 
 **No recording of HP's tool is needed any more.** The command data (firmware patches and
@@ -147,8 +145,7 @@ Verified on an HP ZBook 17 G3, Ubuntu 25.10, sensor firmware 04.60.00.0104 Falco
 
 1. **The handshake construction in the upstream client is correct.** Recomputing a recorded
    HP session with it matches HP byte for byte: hashed handshake messages, client and server
-   randoms, master secret, key block, Finished, and the encrypted Finished record on the wire
-   (`research/handshake/verify.py`). The upstream "pairing gate" does not exist.
+   randoms, master secret, key block, Finished, and the encrypted Finished record on the wire. The upstream "pairing gate" does not exist.
 2. **HP loads two RSA public keys per session.**
    - Key 1 is a constant embedded in HP's `validity-sensor` binary. HP uses it only to verify a
      signature (PKCS#1 type 1 padding), most likely the sensor's certificate. It is never used
@@ -331,9 +328,9 @@ Verified on an HP ZBook 17 G3, Ubuntu 25.10, sensor firmware 04.60.00.0104 Falco
 ## Image quality (Phase 2, in progress)
 
 Reference set: 10 swipes recorded from HP's tool, each with the raw scan lines and HP's own
-assembled 200x300 image (`research/reference/`). Scoring uses libfprint's matcher through the
+assembled 200x300 image. Scoring uses libfprint's matcher through the
 `vfs495-match` tool of the vfs495-fprint package: each image is enrolled alone and verified
-against every other (`research/quality/score.py`); fprintd accepts a score of 40.
+against every other; fprintd accepts a score of 40.
 
 | Images | Pairs matching | Median score |
 |---|---|---|
@@ -552,7 +549,7 @@ register writes: `0x300420c8 = 0x83` (from calibration pass 2 on), `0x30042120 =
 
 **Calibration can be switched off.** HP reads a `calibrationEnable` setting (default 1; the
 persistent store is empty) and without it uses `scsFalconCalSetDefaults`. With the default
-forced to 0 (`research/programs/nocal.py`) the session shrinks to 12 commands before arming, and
+forced to 0 the session shrinks to 12 commands before arming, and
 every field of every program is verbatim from HP's binary except the 338-byte type `0x0018`
 detection parameters, which are identical with and without calibration and across all 13
 recorded sessions. `scsSensorSendGetFingerprint_V4` builds that field in code: a type `0x18`,
@@ -583,7 +580,7 @@ may matter across temperature or sensor units.
 - `research/handshake/verify.py` recomputes a recorded handshake offline with the upstream code.
 - `research/handshake/live_test.py` runs the upstream handshake live against the sensor.
 - `research/session/decrypt.py` decrypts all in-session traffic of a recording, MAC-checked.
-- `research/session/vfs495.py` is the open client library.
+- the research session script is the open client library.
 - `research/session/replay.py` replays a decrypted recording through the open client.
 - `research/session/capture.py` captures swipes with the open client only.
 - `research/image/decode.py` turns a decrypted swipe stream into descrambled scan lines.
