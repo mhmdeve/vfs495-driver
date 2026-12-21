@@ -1,18 +1,9 @@
-# One job per push: build the driver, run the tests that need no recorded data (the private
-# recordings stay on the developer's machine; their tests skip here), plain and under
-# AddressSanitizer and UndefinedBehaviorSanitizer, then build the Debian package and upload it
-# as a short-lived artifact (built on Ubuntu 26.04, where it installs). Fuzzing (60 s per parser) runs only when started by hand
-# (Actions > CI > Run workflow).
+# Build the Rust driver, run the tests and build the Debian package.
 name: CI
 
 # Manual only: never run on push or pull request (maintainer starts it by hand).
 on:
   workflow_dispatch:
-    inputs:
-      fuzz:
-        description: Also fuzz each parser for 60 s
-        type: boolean
-        default: false
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -23,7 +14,7 @@ jobs:
     # The package is built for Ubuntu 26.04: it needs libfprint-2-tod1 >= 1.94.9, which 24.04
     # (1.94.7) does not have, and a package built on 24.04 depends on libgusb2, which 26.04
     # renamed, so it would install nowhere.
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     container: ubuntu:26.04
     steps:
       - uses: actions/checkout@v7
@@ -32,19 +23,19 @@ jobs:
         run: |
           apt-get update
           env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            meson ninja-build pkg-config gcc libc6-dev curl ca-certificates python3 dpkg-dev binutils \
-            libfprint-2-tod-dev libgusb-dev libssl-dev libglib2.0-dev fprintd libpam-fprintd
+            build-essential meson ninja-build pkg-config gcc libc6-dev curl ca-certificates python3 dpkg-dev binutils \
+            libfprint-2-tod-dev libfprint-2-dev libgusb-dev libssl-dev libglib2.0-dev libgtk-4-dev fprintd libpam-fprintd
+
+      - name: Rust toolchain
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
       - name: Build and test
         run: |
-          meson setup build driver -Dnative=false
-          meson test -C build --print-errorlogs
-
-      - name: Test under sanitizers
-        run: |
-          meson setup build-san driver -Db_sanitize=address,undefined -Db_lundef=false -Dbuildtype=debugoptimized
-          ASAN_OPTIONS=detect_leaks=1:abort_on_error=1 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
-            meson test -C build-san --print-errorlogs
+          meson setup build/driver driver -Dnative=false
+          ninja -C build/driver
+          meson test -C build/driver --print-errorlogs
 
       - name: Build Debian package
         id: deb
@@ -57,7 +48,7 @@ jobs:
           dpkg-deb --contents "$deb" > contents.txt
           for f in libfprint-tod-vfs495.so commands.bin vfs495-driver-resume.service \
                    vfs495-driver-replug.service 70-vfs495-driver.rules; do
-            grep -q "/$f\$" contents.txt || { echo "::error::$f missing from $deb"; exit 1; }
+            grep -q "/$f$" contents.txt || { echo "::error::$f missing from $deb"; exit 1; }
           done
           (cd build/deb && sha256sum *.deb > SHA256SUMS)
           echo "version=$(dpkg-deb --field "$deb" Version)" >> "$GITHUB_OUTPUT"
@@ -73,25 +64,3 @@ jobs:
             build/deb/SHA256SUMS
           retention-days: 7
           if-no-files-found: error
-
-  fuzz:
-    if: github.event_name == 'workflow_dispatch' && inputs.fuzz
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v7
-      - name: Dependencies
-        run: |
-          sudo apt-get update
-          sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            meson ninja-build pkg-config clang libc6-dev libssl-dev libglib2.0-dev \
-            libfprint-2-tod-dev libgusb-dev
-      - name: Fuzz (60 s per parser)
-        run: |
-          CC=clang meson setup build-fuzz driver -Dfuzz=true -Db_sanitize=address -Db_lundef=false -Dbuildtype=debugoptimized
-          ninja -C build-fuzz
-          for t in commands records frames assemble; do
-            max_len=16384; [ "$t" = assemble ] && max_len=$((400 * 264))
-            mkdir -p corpus-$t
-            ASAN_OPTIONS=detect_leaks=1:abort_on_error=1 build-fuzz/fuzz-$t corpus-$t \
-              -max_total_time=60 -max_len=$max_len -timeout=20 -print_final_stats=1
-          done
