@@ -40,6 +40,10 @@ if [ -z "$HP_TAR" ]; then
 	curl -fsSL -o "$HP_TAR.part" "$url" && mv "$HP_TAR.part" "$HP_TAR"
 fi
 
+# the driver, tool and setup GUI are Rust; meson drives cargo
+export PATH="$HOME/.cargo/bin:$PATH"
+command -v cargo >/dev/null || { echo "cargo not found: install Rust (https://rustup.rs) to build the driver" >&2; exit 1; }
+
 # a clean release build for generic x86-64 (no -march=native)
 rm -rf "$BUILD" "$STAGE"
 meson setup "$BUILD" "$ROOT/driver" -Dnative=false -Dbuildtype=release >/dev/null 2>&1
@@ -67,8 +71,6 @@ source_dir() { sed "s|@SOURCE_DIR@|$ROOT|g" "$1" >"$2"; chmod "$3" "$2"; }
 install -d "$STAGE/usr/bin" "$STAGE/etc/vfs495-driver"
 install -D -m 0755 "$ROOT/driver/tools/scores.sh" "$STAGE/usr/bin/vfs495-scores"
 # setup GUI in Rust (gtk4-rs): single binary, no Python/gi dependency chain.
-export PATH="$HOME/.cargo/bin:$PATH"
-command -v cargo >/dev/null || { echo "cargo not found: install Rust (https://rustup.rs) to build the setup GUI" >&2; exit 1; }
 cargo build --release --locked --manifest-path "$ROOT/driver/setup-rs/Cargo.toml" >/dev/null 2>&1 \
 	|| cargo build --release --locked --manifest-path "$ROOT/driver/setup-rs/Cargo.toml"
 install -D -m 0755 "$ROOT/driver/setup-rs/target/release/vfs495-setup-rs" "$STAGE/usr/bin/vfs495-setup"

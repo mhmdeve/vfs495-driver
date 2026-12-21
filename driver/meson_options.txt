@@ -1,2 +1,2 @@
-option('native', type: 'boolean', value: false, description: 'tune for the build machine (-march=native)')
-option('fuzz', type: 'boolean', value: false, description: 'build libFuzzer fuzzers (needs clang; see fuzz/README)')
+option('native', type: 'boolean', value: false, description: 'tune for the build machine (rustc -C target-cpu=native)')
+option('fuzz', type: 'boolean', value: false, description: 'removed: the fuzz targets are Rust corpus replayers (see fuzz/README)')

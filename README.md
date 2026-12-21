@@ -41,7 +41,7 @@ TOD support.
 sudo apt install git build-essential meson ninja-build pkg-config curl python3 \
   libfprint-2-tod-dev libfprint-2-dev libgusb-dev libssl-dev libglib2.0-dev \
   libgtk-4-dev fprintd libpam-fprintd
-# plus Rust for the setup GUI: https://rustup.rs
+# plus Rust (1.77 or newer) for the driver and the setup GUI: https://rustup.rs
 git clone https://github.com/mhmdeve/vfs495-driver.git
 cd vfs495-driver
 sudo bash driver/tools/install-driver.sh
@@ -119,7 +119,7 @@ build downloads and verifies the SoftPaq itself. Whether other VFS495 units need
 patches is unknown without a second sensor; the driver handles a sensor that lacks this one's
 cached patch signatures (finding 23).
 
-**The libfprint driver works.** `driver/src/vfs495.c` is a libfprint TOD module: Ubuntu's own
+**The libfprint driver works.** `driver/tod-rs/` is a libfprint TOD module (the driver is Rust; meson drives cargo): Ubuntu's own
 libfprint loads it, so no patched libfprint is needed. Through libfprint it opens the sensor in
 1.3 s, captures, enrolls and verifies: enrollment took 5 swipes with no retries, the enrolled
 right index matched 4 of 4 verify swipes, and another finger matched 0 of 6. Waiting without a
@@ -436,7 +436,7 @@ command data equals the data recorded from HP's tool for all 26 commands (`meson
 
 ## Beta diagnostics
 
-`vfs495-diag` (`driver/tools/diag.sh`, driver side in `driver/src/vfs495-diag.c`) records what
+`vfs495-diag` (`driver/tools/diag.sh`, driver side in `driver/core-rs/src/diag.rs`) records what
 the journal cannot: the swipes themselves.
 
 | Command | Effect |
@@ -460,8 +460,8 @@ These are fingerprint scans: a bundle belongs only with whoever works on the dri
 
 `meson test -C build/driver` runs four kinds:
 
-- **unit** (`driver/tests/vfs495-unit.c`, 22 tests, no recorded data, runs in CI): the
-  stitcher on simulated swipes (`driver/tests/vfs495-sim.c`: a synthetic fingertip with
+- **unit** (`driver/core-rs/tests/unit.rs`, 23 tests, no recorded data, runs in CI): the
+  stitcher on simulated swipes (`driver/core-rs/tests/common/sim.rs`: a synthetic fingertip with
   irregular ridges swiped over the two sensing lines with the measured pixel levels, noise and
   column pattern) for speed, scale, image fidelity and every verdict, a dead column, and
   thread-independent output; the stream decoder round trip through AES and frames, with lost
@@ -472,7 +472,7 @@ These are fingerprint scans: a bundle belongs only with whoever works on the dri
   key exchange against an RSA key made in the test (the sensor's side decrypts the pre-master
   secret and verifies the host's Finished); signed patches; the diagnostics' on/off switch,
   files, permissions and pruning.
-- **regression** (`driver/tests/vfs495-test.c`): the same code against private recordings in
+- **regression** (`driver/core-rs/src/bin/vfs495-test.rs`): the same code against private recordings in
   `captures/` (below, "Layout").
 - **umockdev** (`driver/tests/umockdev/`): libfprint's own way of testing drivers. A capture
   session through libfprint, recorded from the reader with umockdev
@@ -493,8 +493,11 @@ that.
 ## Hardening
 
 The driver runs inside fprintd, as root, and parses bytes from the USB device (which could be
-something pretending to be the reader) and the command file. The parsers are fuzzed and the
-tests run under AddressSanitizer and UndefinedBehaviorSanitizer:
+something pretending to be the reader) and the command file. The driver is Rust now (the C
+driver was ported crate by crate, keeping the exact C ABI of its headers behind an opt-in
+feature); the parsers are memory-safe by construction, and the fuzz corpus is replayed by
+`meson test` as a refusal/panic regression check. The findings below are from the C driver's
+fuzzing and sanitizer runs, which the port kept as tests:
 
 - Sanitizer runs found two faults, both in the command file loader: its descramble table was
   used unchecked as column indices by the swipe decoder (a malformed file could write past a
@@ -505,9 +508,9 @@ tests run under AddressSanitizer and UndefinedBehaviorSanitizer:
   inputs, 5.5 million frame streams and 3,565 stitcher inputs (up to 400 lines) without a
   fault. The inputs that added coverage joined the corpus (329 inputs), which
   `hardening-check.sh` replays.
-- Under libFuzzer, UndefinedBehaviorSanitizer slows the stitcher about tenfold (2.8 s against
-  0.26 s with AddressSanitizer alone, for 150 lines), so the stitcher is fuzzed with
-  AddressSanitizer and its corpus replayed under both.
+- Under libFuzzer, UndefinedBehaviorSanitizer slowed the C stitcher about tenfold, so it was
+  fuzzed with AddressSanitizer alone. The libFuzzer build was not ported to Rust
+  (`driver/fuzz/README`); the corpus replay remains.
 
 ## Configuration programs
 
@@ -595,13 +598,19 @@ may matter across temperature or sensor units.
   `live-test.sh` and `nopoll-test.sh` are the sensor tests behind findings 22 and 23.
 - `driver/recipe/` builds the driver's command file from HP's download: the recipe,
   `build-commands.py` and `hp_package.py` (reads SoftPaq sp84530, finds HP's patch table).
-- `driver/` is the C code for the libfprint driver, built with meson (`meson setup build/driver
-  driver && ninja -C build/driver`; `-Dnative=true` tunes for the build machine, which makes no
-  measurable difference). `driver/tools/make-commands.py` writes the command file the
+- `driver/` is the Rust code for the libfprint driver, built with meson driving cargo
+  (`meson setup build/driver driver && ninja -C build/driver`; `-Dnative=true` tunes for the
+  build machine, which makes no measurable difference). `driver/core-rs/` is the shared core
+  (stitcher, session crypto, command file, stream decoder, diagnostics, blocking session);
+  `driver/tool-rs/` is `vfs495-tool`; `driver/tod-rs/` is the TOD module. The crates have no
+  dependencies: GLib/GIO, GUsb, libfprint's TOD API and libcrypto are called through FFI, so
+  cargo builds offline. `driver/tools/make-commands.py` writes the command file the
   driver loads from a decrypted recording (it stays in `captures/`). `vfs495-tool capture
   captures/vfs495-commands.bin OUT 5 45` captures five swipes; `vfs495-tool assemble` stitches
-  saved scan lines. The C stitcher matches `assemble.py` to within one grey level.
-- `driver/src/vfs495.c` is the libfprint driver, built as `build/driver/libfprint-tod-vfs495.so`.
+  saved scan lines. The stitcher matches `assemble.py` to within one grey level.
+- `driver/tod-rs/` is the libfprint driver, built as `build/driver/libfprint-tod-vfs495.so`,
+  exporting exactly the TOD entry points (`fpi_tod_shared_driver_get_type`,
+  `g_module_check_init`).
   It reads the command file from `/usr/lib/vfs495-driver/commands.bin` (`$VFS495_COMMANDS`
   overrides). `driver/tools/fp-test.py` runs it through libfprint without installing it
   (`list`, `open`, `capture`, `enroll`, `verify`). Driver design notes:
@@ -622,9 +631,9 @@ may matter across temperature or sensor units.
   builds and installs it. The package has fprintd log match results, which `vfs495-scores
   [SINCE]` (`driver/tools/scores.sh`) summarises; `vfs495-check` (`driver/tools/check.py`)
   reports whether libfprint loads the driver.
-- `driver/tests/vfs495-unit.c` and `vfs495-sim.c` are the tests without recorded data
-  ("Tests"); `driver/tests/umockdev/` records and replays capture sessions.
-- `driver/tests/vfs495-test.c` holds the regression tests (`meson test -C build/driver`). They
+- `driver/core-rs/tests/unit.rs` and `tests/common/sim.rs` are the tests without recorded
+  data ("Tests"); `driver/tests/umockdev/` records and replays capture sessions.
+- `driver/core-rs/src/bin/vfs495-test.rs` holds the regression tests (`meson test -C build/driver`). They
   check the driver's code against private data in `captures/` and skip without it: the SSLv3
   code against five recorded HP sessions (keys, Finished, and all 2525 client records
   re-encrypted byte for byte, all server replies MAC-checked), the command file's structure,
@@ -633,11 +642,12 @@ may matter across temperature or sensor units.
   `driver/tests/golden.txt` holds the expected verdicts, sizes and hashes; after an intended
   change, `build/driver/vfs495-test --update driver/tests/golden.txt captures` updates it.
   `driver/tests/make-vectors.py` extracts the session vectors from recordings.
-- `driver/fuzz/` holds fuzz targets for every parser of untrusted bytes (the command file, the
-  record layer and handshake reply, signed patches against a flash block, swipe frames and the
-  incremental decoder with finger-off detection, the stitcher), built as libFuzzer fuzzers with clang or as replayers of the private corpus in
-  `captures/fuzz/`. `driver/tools/hardening-check.sh` runs the regression tests and the
-  corpus replay with AddressSanitizer and UndefinedBehaviorSanitizer (see "Hardening").
+- `driver/fuzz/` documents the fuzz targets for every parser of untrusted bytes (the command
+  file, the record layer and handshake reply, signed patches against a flash block, swipe
+  frames and the incremental decoder with finger-off detection, the stitcher), implemented as
+  Rust replayers of the private corpus in `captures/fuzz/`
+  (`driver/core-rs/src/bin/fuzz-replay.rs`). `driver/tools/hardening-check.sh` runs the
+  regression tests and the corpus replay (see "Hardening").
 - `captures/` holds recordings. It is git-ignored: recordings contain the sensor serial,
   per-device keys and raw sensor data.
 

@@ -3,6 +3,29 @@
 All notable changes to vfs495-driver. Versions follow the package version in
 `driver/meson.build`.
 
+## Unreleased
+
+### Changed
+- **The driver is Rust now.** The whole C driver was ported: the core
+  (stitcher, session crypto, command file, stream decoder, diagnostics,
+  blocking session) in `driver/core-rs/`, the TOD module in
+  `driver/tod-rs/` (manual GType registration through the GObject FFI,
+  exporting exactly `fpi_tod_shared_driver_get_type` and
+  `g_module_check_init`, as the C module did), and `vfs495-tool` in
+  `driver/tool-rs/` with the same CLI and output. Meson drives cargo and
+  compiles no C; the crates have no dependencies (GLib/GIO, GUsb,
+  libfprint's TOD API and libcrypto through FFI), so the build is
+  offline. Building now needs Rust 1.77+ (rustup) in addition to the
+  packages in the README. The core keeps the exact C ABI of the former
+  headers behind an opt-in `c-abi` cargo feature (the variadic
+  `vfs495_diag_event` needs Rust 1.99 to define).
+- Tests ported with the code: the 23 unit tests (`cargo test`, also run
+  by `meson test`, which checks the count), the regression harness and
+  the fuzz corpus replayers, all with the same CLI, output and exit
+  codes. The libFuzzer build of the fuzz targets was not ported
+  (`-Dfuzz=true` errors; see `driver/fuzz/README`), and the
+  ASan/UBSan hardening build is gone with the C code it instrumented.
+
 ## 0.9.0 — 2026-12-20
 
 ### Added

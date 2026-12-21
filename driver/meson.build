@@ -1,116 +1,183 @@
-project('vfs495-driver', 'c',
+project('vfs495-driver',
   version: '0.9.0',
-  default_options: ['c_std=gnu11', 'warning_level=2', 'buildtype=release'])
+  default_options: ['buildtype=release'])
 
-cc = meson.get_compiler('c')
-add_project_arguments('-DVFS495_VERSION="@0@"'.format(meson.project_version()), language: 'c')
+# The driver, tool, tests and fuzz replayers are all Rust (core-rs/,
+# tod-rs/, tool-rs/); meson only drives cargo and installs the module.
+# No C is compiled. The crates have no dependencies (GLib/GIO, GUsb,
+# libfprint's TOD API and libcrypto are called through FFI), so cargo
+# builds offline, into the build directory. The pkg-config dependencies
+# below locate the TOD drivers directory, the library search paths and
+# the libfprint version.
 glib = dependency('glib-2.0')
 gio = dependency('gio-2.0')
 gmodule = dependency('gmodule-2.0')
-m = cc.find_library('m')
 gusb = dependency('gusb')
 libcrypto = dependency('libcrypto')
 libfprint_tod = dependency('libfprint-2-tod-1')
 libfprint = dependency('libfprint-2')
 
-# FP_DEVICE_RETRY_TOO_FAST arrived in libfprint 1.94.8 (Ubuntu 24.04 has 1.94.7); without it a
-# swipe that was too fast is reported as too short
-if cc.has_header_symbol('fp-device.h', 'FP_DEVICE_RETRY_TOO_FAST', dependencies: libfprint)
-  add_project_arguments('-DHAVE_RETRY_TOO_FAST', language: 'c')
-endif
+# FP_DEVICE_RETRY_TOO_FAST arrived in libfprint 1.94.8 (Ubuntu 24.04 has
+# 1.94.7); without it a swipe that was too fast is reported as too short.
+retry_too_fast = libfprint.version().version_compare('>=1.94.8') ? '1' : '0'
 
-# -Dfuzz=true builds libFuzzer fuzzers instead of corpus replayers (clang only): the code
-# under test is instrumented for coverage.
+# The libFuzzer build of the old C fuzz harnesses was not ported; the
+# corpus replayers below are the regression check (fuzz/README).
 if get_option('fuzz')
-  if cc.get_id() != 'clang'
-    error('-Dfuzz=true needs clang: CC=clang meson setup ...')
+  error('-Dfuzz=true is no longer supported: the fuzz targets are Rust ' +
+        'corpus replayers now (see fuzz/README)')
+endif
+
+fs = import('fs')
+cargo = find_program('cargo', required: false)
+if not cargo.found()
+  cargo = find_program(fs.expanduser('~/.cargo/bin/cargo'))
+endif
+sh = find_program('sh')
+
+# -Dnative=true tunes for the build machine; packages are built for
+# generic x86-64.
+rustflags = get_option('native') ? '-C target-cpu=native' : ''
+# Library search paths for the FFI link lines in the crates' build.rs.
+foreach dep : [glib, gio, gmodule, gusb, libcrypto, libfprint_tod, libfprint]
+  libdir = dep.get_variable(pkgconfig: 'libdir', default_value: '')
+  if libdir != ''
+    rustflags += ' -L native=' + libdir
   endif
-  add_project_arguments('-fsanitize=fuzzer-no-link', language: 'c')
-endif
+endforeach
+# Sanitizer builds resolve their runtime symbols at load time, so the
+# module cannot link with -z defs there (as with the C module).
+no_z_defs = get_option('b_sanitize') == 'none' ? '' : '1'
 
-# -Dnative=true tunes for the build machine; packages are built for generic x86-64.
-if get_option('native')
-  add_project_arguments('-march=native', language: 'c')
-endif
+core_sources = files(
+  'core-rs/Cargo.toml', 'core-rs/Cargo.lock', 'core-rs/build.rs',
+  'core-rs/src/lib.rs', 'core-rs/src/assemble.rs', 'core-rs/src/protocol.rs',
+  'core-rs/src/commands.rs', 'core-rs/src/image.rs', 'core-rs/src/diag.rs',
+  'core-rs/src/proto.rs')
 
-assemble = static_library('vfs495-assemble', 'src/vfs495-assemble.c',
-  dependencies: [glib, gio, m],
-  gnu_symbol_visibility: 'hidden',
-  pic: true)
-
-protocol = static_library('vfs495-protocol',
-  'src/vfs495-commands.c', 'src/vfs495-protocol.c', 'src/vfs495-image.c',
-  dependencies: [glib, gio, libcrypto],
-  gnu_symbol_visibility: 'hidden',
-  pic: true)
-
-executable('vfs495-tool', 'src/vfs495-tool.c', 'src/vfs495-proto.c',
-  link_with: [assemble, protocol],
-  dependencies: [glib, gio, gusb, libcrypto, m])
+# One cargo invocation per crate, copying the artifact(s) into the build
+# directory only when they changed.
+cargo_build = '''
+  set -eu
+  manifest="$1"; target_dir="$2"; extra="$3"; shift 3
+  export CARGO_TARGET_DIR="$target_dir"
+  export VFS495_VERSION="@0@"
+  export VFS495_HAVE_RETRY_TOO_FAST="@1@"
+  export VFS495_NO_Z_DEFS="@2@"
+  if [ -n "@3@" ]; then
+    RUSTFLAGS="${RUSTFLAGS:-} @3@" "@4@" build --release --offline --manifest-path "$manifest" $extra
+  else
+    "@4@" build --release --offline --manifest-path "$manifest" $extra
+  fi
+  while [ $# -ge 2 ]; do
+    if ! cmp -s "$1" "$2"; then cp "$1" "$2"; fi
+    shift 2
+  done
+'''.format(meson.project_version(), retry_too_fast, no_z_defs,
+           rustflags, cargo.full_path())
 
 # The libfprint driver, loaded by libfprint's TOD loader from
 # libfprint_tod.get_variable('tod_driversdir') (or $FP_TOD_DRIVERS_DIR).
-# Linked against libfprint-2 too (fp_image_new and the image device type are public API), so
-# the module resolves every symbol through its own dependencies, whatever the host process;
-# -z defs turns a symbol the libraries do not export into a build error (not in sanitizer
-# builds, whose runtime symbols are resolved at load time).
-module = shared_module('fprint-tod-vfs495', 'src/vfs495.c', 'src/vfs495-diag.c',
-  link_with: [assemble, protocol],
-  dependencies: [libfprint_tod, libfprint, glib, gio, gmodule, gusb, libcrypto, m],
-  c_args: ['-Wno-unused-parameter'],
-  link_args: get_option('b_sanitize') == 'none' ? ['-Wl,-z,defs'] : [],
-  gnu_symbol_visibility: 'hidden',
+# tod-rs registers the FpImageDevice subclass manually through the GObject
+# FFI and exports exactly fpi_tod_shared_driver_get_type and
+# g_module_check_init (the core's C-ABI symbols are feature-gated off in
+# the rlib it links). Linked against libfprint-2 too (fp_image_new and
+# the image device type are public API), so the module resolves every
+# symbol through its own dependencies, whatever the host process; -z defs
+# (in tod-rs/build.rs) turns a symbol the libraries do not export into a
+# build error.
+module = custom_target('fprint-tod-vfs495',
+  input: core_sources + files(
+    'tod-rs/Cargo.toml', 'tod-rs/Cargo.lock', 'tod-rs/build.rs',
+    'tod-rs/exports.map', 'tod-rs/src/lib.rs'),
+  output: 'libfprint-tod-vfs495.so',
+  command: [sh, '-c', cargo_build, 'vfs495-tod-rs',
+    meson.current_source_dir() / 'tod-rs' / 'Cargo.toml',
+    '@OUTDIR@' / 'tod-rs-target', '',
+    '@OUTDIR@' / 'tod-rs-target' / 'release' / 'libfprint_tod_vfs495.so',
+    '@OUTPUT@'],
   install: true,
   install_dir: libfprint_tod.get_variable(pkgconfig: 'tod_driversdir'))
 
-# Tests without recorded data: the stitcher on simulated swipes, the stream decoder, the
-# command parser, the session crypto, signed patches and the beta diagnostics. Run anywhere,
-# including CI.
-unit = executable('vfs495-unit', 'tests/vfs495-unit.c', 'tests/vfs495-sim.c', 'src/vfs495-diag.c',
-  include_directories: 'src',
-  link_with: [assemble, protocol],
-  dependencies: [glib, gio, libcrypto, m])
-test('unit', unit, protocol: 'tap', args: ['--tap'], timeout: 300)
+tool = custom_target('vfs495-tool',
+  input: core_sources + files(
+    'tool-rs/Cargo.toml', 'tool-rs/Cargo.lock', 'tool-rs/build.rs',
+    'tool-rs/src/main.rs'),
+  output: 'vfs495-tool',
+  build_by_default: true,
+  command: [sh, '-c', cargo_build, 'vfs495-tool-rs',
+    meson.current_source_dir() / 'tool-rs' / 'Cargo.toml',
+    '@OUTDIR@' / 'tool-rs-target', '',
+    '@OUTDIR@' / 'tool-rs-target' / 'release' / 'vfs495-tool',
+    '@OUTPUT@'])
 
-# Regression tests. Their data (recordings, scans) is private and lives in the git-ignored
-# captures/ folder; tests without data are skipped. Update expectations after an intended
-# change with: build/driver/vfs495-test --update driver/tests/golden.txt captures
-tests = executable('vfs495-test', 'tests/vfs495-test.c',
-  include_directories: 'src',
-  link_with: [assemble, protocol],
-  dependencies: [glib, gio, libcrypto, m])
-test('regression', tests,
-  args: [meson.project_source_root() / 'tests' / 'golden.txt',
-         meson.project_source_root() / '..' / 'captures'],
+# The regression harness and the fuzz corpus replayers are core-rs
+# binaries (src/bin/).
+core_bins = custom_target('vfs495-core-bins',
+  input: core_sources + files(
+    'core-rs/src/bin/vfs495-test.rs', 'core-rs/src/bin/fuzz-replay.rs'),
+  output: ['vfs495-test', 'fuzz-commands-replay', 'fuzz-records-replay',
+           'fuzz-frames-replay', 'fuzz-assemble-replay'],
+  command: [sh, '-c', cargo_build, 'vfs495-core-bins',
+    meson.current_source_dir() / 'core-rs' / 'Cargo.toml',
+    '@OUTDIR@' / 'core-rs-target', '--bins',
+    '@OUTDIR@' / 'core-rs-target' / 'release' / 'vfs495-test', '@OUTPUT0@',
+    '@OUTDIR@' / 'core-rs-target' / 'release' / 'fuzz-commands-replay', '@OUTPUT1@',
+    '@OUTDIR@' / 'core-rs-target' / 'release' / 'fuzz-records-replay', '@OUTPUT2@',
+    '@OUTDIR@' / 'core-rs-target' / 'release' / 'fuzz-frames-replay', '@OUTPUT3@',
+    '@OUTDIR@' / 'core-rs-target' / 'release' / 'fuzz-assemble-replay', '@OUTPUT4@'])
+
+# Tests without recorded data: the stitcher on simulated swipes, the
+# stream decoder, the command parser, the session crypto, signed patches
+# and the beta diagnostics (core-rs/tests/, 23 cases). Run anywhere,
+# including CI. The count is checked so a case cannot silently vanish.
+test('unit', find_program('bash'),
+  args: ['-c', '''
+    set -euo pipefail
+    export CARGO_TARGET_DIR="$1/core-rs-target"
+    export VFS495_VERSION="@0@"
+    if [ -n "@1@" ]; then export RUSTFLAGS="${RUSTFLAGS:-} @1@"; fi
+    "@2@" test --release --offline --manifest-path "@3@" --test unit 2>&1 |
+      tee "$1/unit-test.log"
+    grep -q "23 passed" "$1/unit-test.log"
+    '''.format(meson.project_version(), rustflags, cargo.full_path(),
+               meson.current_source_dir() / 'core-rs' / 'Cargo.toml'),
+    'vfs495-unit', meson.current_build_dir()],
   timeout: 600)
 
-# The whole driver inside libfprint, replayed from USB recordings made with
-# tests/umockdev/record.sh (private: they hold a fingerprint scan); skipped without them. Not in
-# sanitizer builds, whose module cannot load into an uninstrumented Python.
+# Regression tests. Their data (recordings, scans) is private and lives in
+# the git-ignored captures/ folder; tests without data are skipped.
+# Update expectations after an intended change with:
+# build/driver/vfs495-test --update driver/tests/golden.txt captures
+test('regression', sh,
+  args: ['-c', 'exec "$@"', 'vfs495-test',
+         meson.current_build_dir() / 'vfs495-test',
+         meson.project_source_root() / 'tests' / 'golden.txt',
+         meson.project_source_root() / '..' / 'captures'],
+  depends: core_bins,
+  timeout: 600)
+
+# The whole driver inside libfprint, replayed from USB recordings made
+# with tests/umockdev/record.sh (private: they hold a fingerprint scan);
+# skipped without them. Not in sanitizer builds, whose module cannot load
+# into an uninstrumented Python.
 if get_option('b_sanitize') == 'none'
   test('umockdev', find_program('tests/umockdev/replay.sh'),
-    args: [meson.current_build_dir(), meson.project_source_root() / '..' / 'captures' / 'umockdev'],
+    args: [meson.current_build_dir(),
+           meson.project_source_root() / '..' / 'captures' / 'umockdev'],
     depends: module,
     timeout: 120)
 endif
 
-# Fuzz targets for the code that parses untrusted bytes (fuzz/README). Normally each is a
-# replayer of saved inputs, run by meson test against the private corpus in
-# captures/fuzz/TARGET (skipped without it); with -Dfuzz=true each is a libFuzzer fuzzer.
+# Fuzz targets for the code that parses untrusted bytes (fuzz/README).
+# Each is a replayer of saved inputs, run by meson test against the
+# private corpus in captures/fuzz/TARGET (skipped without it).
 fuzz_corpus = meson.project_source_root() / '..' / 'captures' / 'fuzz'
 foreach t : ['commands', 'records', 'frames', 'assemble']
-  if get_option('fuzz')
-    executable('fuzz-' + t, 'fuzz/fuzz-' + t + '.c',
-      include_directories: 'src',
-      link_with: [assemble, protocol],
-      dependencies: [glib, gio, libcrypto, m],
-      link_args: ['-fsanitize=fuzzer'])
-  else
-    replay = executable('fuzz-' + t + '-replay', 'fuzz/fuzz-' + t + '.c', 'fuzz/run-corpus.c',
-      include_directories: 'src',
-      link_with: [assemble, protocol],
-      dependencies: [glib, gio, libcrypto, m])
-    test('fuzz-corpus-' + t, replay, args: [fuzz_corpus / t], timeout: 600)
-  endif
+  test('fuzz-corpus-' + t, sh,
+    args: ['-c', 'exec "$@"', 'fuzz-' + t + '-replay',
+           meson.current_build_dir() / ('fuzz-' + t + '-replay'),
+           fuzz_corpus / t],
+    depends: core_bins,
+    timeout: 600)
 endforeach
-

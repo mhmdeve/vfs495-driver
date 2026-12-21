@@ -1,0 +1,7 @@
+{
+  global:
+    fpi_tod_shared_driver_get_type;
+    g_module_check_init;
+  local:
+    *;
+};

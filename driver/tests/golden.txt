@@ -1,4 +1,4 @@
-# Expected results for vfs495-test (see driver/tests/vfs495-test.c). Paths are relative to
+# Expected results for vfs495-test (see driver/core-rs/src/bin/vfs495-test.rs). Paths are relative to
 # captures/, which is private; only verdicts, sizes and hashes are kept here.
 #   decode NAME FRAMES GAPS LINES-SHA          a swipe stream recorded from HP's tool
 #   swipe PATH VERDICT ROWS IMAGE-SHA           a saved scan through the stitcher

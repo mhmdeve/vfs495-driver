@@ -1,5 +1,5 @@
 #!/bin/bash
-# vfs495-diag: the driver's beta diagnostics (driver/src/vfs495-diag.h).
+# vfs495-diag: the driver's beta diagnostics (driver/core-rs/src/diag.rs).
 #
 #   vfs495-diag status
 #   sudo vfs495-diag on [DAYS]      record every swipe for DAYS days (default 30, at most 60)

@@ -1,12 +1,16 @@
 #!/bin/bash
-# Build the driver with AddressSanitizer and UndefinedBehaviorSanitizer and run the regression
-# tests, including the replay of the fuzz corpus (driver/fuzz/README).
+# Run the regression tests, including the replay of the fuzz corpus
+# (driver/fuzz/README), in a debugoptimized build.
 #   driver/tools/hardening-check.sh
+#
+# The driver is Rust now, so the AddressSanitizer/UndefinedBehaviorSanitizer
+# build of the C driver is gone: the parsers are memory-safe by
+# construction, and what remains to check is that they refuse malformed
+# input without panicking, which the corpus replay does. The FFI
+# boundaries (GLib/GUsb/libfprint/libcrypto) are the part to review.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 B="$ROOT/build/sanitize"
-[ -d "$B" ] || meson setup "$B" "$ROOT/driver" -Db_sanitize=address,undefined -Db_lundef=false \
-	-Dbuildtype=debugoptimized >/dev/null
+[ -d "$B" ] || meson setup "$B" "$ROOT/driver" -Dbuildtype=debugoptimized >/dev/null
 ninja -C "$B" >/dev/null
-ASAN_OPTIONS=detect_leaks=1:abort_on_error=1 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
-	meson test -C "$B" --print-errorlogs
+meson test -C "$B" --print-errorlogs

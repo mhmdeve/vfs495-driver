@@ -5,28 +5,25 @@ The driver runs inside fprintd, as root, and parses bytes it cannot trust: whate
 from the USB device (which could be something pretending to be the reader) and the command
 file. These targets feed those parsers arbitrary input:
 
-  fuzz-commands   the command file parser                       (vfs495-commands.c)
+  fuzz-commands   the command file parser                       (core-rs/src/commands.rs)
   fuzz-records    record layer, handshake reply, ServerHello,
-                  signed patches against a flash block          (vfs495-protocol.c)
-  fuzz-frames     the swipe frame parser                        (vfs495-image.c)
-  fuzz-assemble   the stitcher and swipe verdict                (vfs495-assemble.c)
+                  signed patches against a flash block          (core-rs/src/protocol.rs)
+  fuzz-frames     the swipe frame parser                        (core-rs/src/image.rs)
+  fuzz-assemble   the stitcher and swipe verdict                (core-rs/src/assemble.rs)
 
 Seeds come from private captures (make-corpus.py writes captures/fuzz/TARGET). Every input a
 fuzzer finds that crashed something belongs in that corpus after the fix, so the regression
 run keeps testing it.
 
-Two builds:
+The targets are Rust (core-rs/src/bin/fuzz-replay.rs, built under the four
+fuzz-TARGET-replay names): `meson test` replays the corpus, and
+driver/tools/hardening-check.sh runs that with the regression tests. The
+libFuzzer build of the old C harnesses was not ported (-Dfuzz=true now
+errors): the parsers are memory-safe Rust, so the corpus replay is a
+refusal/panic regression check rather than a memory-error hunt. To fuzz
+for panics and hangs, run a replay binary under any coverage fuzzer that
+can drive a file argument, e.g.:
 
-  Replay (any compiler): each target is linked with run-corpus.c and `meson test` replays the
-  corpus. In the sanitizer build this is the regression check:
-    driver/tools/hardening-check.sh
+  build/driver/fuzz-commands-replay INPUT
 
-  Fuzzing (clang, libFuzzer):
-    CC=clang meson setup build/fuzz driver -Dfuzz=true -Db_sanitize=address,undefined -Db_lundef=false
-    CC=clang meson setup build/fuzz-asan driver -Dfuzz=true -Db_sanitize=address -Db_lundef=false
-    ninja -C build/fuzz && ninja -C build/fuzz-asan
-    driver/fuzz/run-fuzzers.sh [SECONDS]     (default 600 per target, all four in parallel)
-
-  fuzz-assemble runs from the ASan-only build: under libFuzzer with UBSan the stitcher is about
-  10x slower (2.8 s against 0.26 s for 150 lines; both sanitizers without libFuzzer: 0.1 s).
-  Its corpus is replayed under ASan and UBSan by the regression check.
+and add anything it finds to captures/fuzz/commands/.

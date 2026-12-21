@@ -1,0 +1,54 @@
+[package]
+name = "vfs495-core"
+version = "0.9.0"
+edition = "2021"
+rust-version = "1.77"
+license = "LGPL-2.1-or-later"
+autobins = false
+description = "Core of the Validity VFS495 libfprint driver in Rust (assemble/protocol/commands/image/diag/proto, exact C ABI of the former headers)"
+
+[features]
+# The exact C ABI of the former headers (#[no_mangle] exports), for the
+# staticlib. Off by default: nothing in the tree consumes the C ABI any
+# more, the TOD module must export only its two entry points, and the
+# variadic vfs495_diag_event needs Rust 1.99 to define. Build the
+# staticlib with --features c-abi to get the old symbol set.
+c-abi = []
+
+[lib]
+name = "vfs495_core"
+crate-type = ["staticlib", "rlib"]
+
+# No dependencies: GLib/GIO and OpenSSL libcrypto are called through direct
+# FFI, exactly as the C code called them, so the crate builds offline.
+
+[profile.release]
+opt-level = 3
+# A panic must never unwind into the C callers (fprintd, the tool, the tests);
+# abort, as a GLib allocation failure would.
+panic = "abort"
+lto = "fat"
+codegen-units = 1
+
+# The regression harness and the fuzz corpus replayers (meson test).
+# The four replay names share one source; the target comes from argv[0].
+
+[[bin]]
+name = "vfs495-test"
+path = "src/bin/vfs495-test.rs"
+
+[[bin]]
+name = "fuzz-commands-replay"
+path = "src/bin/fuzz-replay.rs"
+
+[[bin]]
+name = "fuzz-records-replay"
+path = "src/bin/fuzz-replay.rs"
+
+[[bin]]
+name = "fuzz-frames-replay"
+path = "src/bin/fuzz-replay.rs"
+
+[[bin]]
+name = "fuzz-assemble-replay"
+path = "src/bin/fuzz-replay.rs"
