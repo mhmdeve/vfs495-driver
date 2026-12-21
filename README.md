@@ -3,7 +3,9 @@
 A native Linux driver for the Validity VFS495 swipe fingerprint reader (USB `138a:003f`),
 found in 2013–2015 HP EliteBook, ProBook and ZBook laptops. It plugs into the distribution's
 own libfprint as a TOD module, so fprintd, GNOME's fingerprint settings, the login screen,
-the lock screen and sudo all work with it.
+the lock screen and sudo all work with it. Note: KDE's SDDM does not show a
+fingerprint prompt at boot login (the lock screen does) — select your user, press Enter
+with an empty password, then swipe; the reader is listening even though nothing is shown.
 
 Builds on the reverse engineering in
 [saifulmd0/vfs495-linux](https://github.com/saifulmd0/vfs495-linux) (MIT). The research
