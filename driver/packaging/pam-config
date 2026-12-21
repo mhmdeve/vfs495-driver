@@ -4,4 +4,4 @@ Priority: 261
 Conflicts: fprint fprintd
 Auth-Type: Primary
 Auth:
-	[success=end default=ignore]	pam_fprintd.so max-tries=2 timeout=30
+	[success=end default=ignore]	pam_fprintd.so max-tries=2 timeout=15

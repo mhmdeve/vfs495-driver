@@ -33,7 +33,7 @@ use gtk::gio;
 use gtk::glib;
 use gtk::prelude::*;
 use gtk::{Align, Application, ApplicationWindow, Box as GtkBox, Button, CssProvider,
-          DrawingArea, Justification, Label, Orientation, Picture, ProgressBar};
+          DrawingArea, Justification, Label, Orientation, Picture, ProgressBar, SpinButton};
 
 /// fprintd's ten named fingers: the maximum that can be enrolled per user.
 const FINGERS: [(&str, &str); 10] = [
@@ -759,6 +759,23 @@ fn build_window(app: &gtk::Application, demo: bool) -> Shared {
     buttons.append(&cancel_btn);
     right.append(&buttons);
 
+    // PAM settings: swipe timeout + tries, written to the pam-config and
+    // applied with pam-auth-update (pkexec asks for the admin password).
+    let (cur_timeout, cur_tries) = read_pam_settings();
+    let settings = GtkBox::new(Orientation::Horizontal, 8);
+    settings.set_halign(Align::Center);
+    settings.append(&Label::new(Some("Swipe timeout (s):")));
+    let timeout_spin = SpinButton::with_range(5.0, 120.0, 5.0);
+    timeout_spin.set_value(cur_timeout as f64);
+    settings.append(&timeout_spin);
+    settings.append(&Label::new(Some("Tries:")));
+    let tries_spin = SpinButton::with_range(1.0, 5.0, 1.0);
+    tries_spin.set_value(cur_tries as f64);
+    settings.append(&tries_spin);
+    let apply_btn = Button::with_label("Apply");
+    settings.append(&apply_btn);
+    right.append(&settings);
+
     let note = Label::builder()
         .label("Enrollment is stored by fprintd for login, lock screen and sudo. \
                 The preview image is shown only here and is never saved.")
@@ -840,6 +857,14 @@ fn build_window(app: &gtk::Application, demo: bool) -> Shared {
     {
         let w = window.clone();
         credit.connect_clicked(move |_| about(&w));
+    }
+    {
+        let s = shared.clone();
+        let timeout_spin = timeout_spin.clone();
+        let tries_spin = tries_spin.clone();
+        apply_btn.connect_clicked(move |_| {
+            apply_pam_settings(&s, timeout_spin.value() as u32, tries_spin.value() as u32);
+        });
     }
     {
         let s = shared.clone();
@@ -1645,6 +1670,64 @@ fn show_preview_image(shared: &Shared, gray: &[u8], width: usize, height: usize,
     }
     reveal(&picture, &pixbuf, width, height, steps, 0);
     shared.borrow_mut().set_busy(None);
+}
+
+// -- PAM settings --------------------------------------------------------------------
+
+fn read_pam_settings() -> (u32, u32) {
+    let mut timeout = 15;
+    let mut tries = 2;
+    if let Ok(text) = std::fs::read_to_string("/etc/pam.d/common-auth") {
+        for line in text.lines() {
+            if line.contains("pam_fprintd.so") {
+                for part in line.split_whitespace() {
+                    if let Some(v) = part.strip_prefix("timeout=") {
+                        timeout = v.parse().unwrap_or(timeout);
+                    }
+                    if let Some(v) = part.strip_prefix("max-tries=") {
+                        tries = v.parse().unwrap_or(tries);
+                    }
+                }
+            }
+        }
+    }
+    (timeout, tries)
+}
+
+fn apply_pam_settings(shared: &Shared, timeout: u32, tries: u32) {
+    if shared.borrow().demo {
+        shared.borrow().guide("Demo mode.", "PAM settings are not changed in demo mode.");
+        return;
+    }
+    let timeout = timeout.clamp(5, 120);
+    let tries = tries.clamp(1, 5);
+    // Fixed command with validated integers only; pkexec prompts for admin.
+    let script = format!(
+        "sed -i 's/max-tries=[0-9]*/max-tries={tries}/; s/timeout=[0-9]*/timeout={timeout}/' \
+         /usr/share/pam-configs/vfs495-driver && \
+         pam-auth-update --package --enable vfs495-driver"
+    );
+    let proc = gio::Subprocess::newv(
+        &["pkexec".as_ref(), "sh".as_ref(), "-c".as_ref(), script.as_str().as_ref()],
+        gio::SubprocessFlags::NONE,
+    );
+    match proc {
+        Ok(proc) => {
+            shared.borrow().guide("Applying PAM settings…",
+                "Enter the admin password if asked.");
+            let s = shared.clone();
+            glib::spawn_future_local(async move {
+                let ok = proc.wait_future().await.map(|_| proc.is_successful()).unwrap_or(false);
+                if ok {
+                    s.borrow().guide("PAM settings applied.",
+                        &format!("Swipe timeout {timeout}s, {tries} tries. Applies to login, lock screen and sudo."));
+                } else {
+                    s.borrow().fail("Could not apply PAM settings (admin password cancelled or failed).");
+                }
+            });
+        }
+        Err(e) => shared.borrow().fail(&format!("Could not start pkexec: {}", e.message())),
+    }
 }
 
 // -- signals / cancel / misc ---------------------------------------------------------
